@@ -1,0 +1,12 @@
+# Never upload local environments, secrets, data or caches to Vercel.
+.env
+.env.*
+.venv
+storage
+.pytest_cache
+__pycache__
+tests
+scripts
+Dockerfile
+docker-entrypoint.sh
+requirements.txt

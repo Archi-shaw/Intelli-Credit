@@ -5,6 +5,11 @@ This deployment runs the **whole application on Vercel's free Hobby plan** with 
 Docker stack runs: document extraction, OCR, GST/bank reconciliation, ratios, risk scoring, the Five Cs, the ML
 challenger and CAM PDF/DOCX rendering. It is triggered by authenticated requests instead of a background worker.
 
+> [!NOTE]
+> **Live:** https://intellicredit-web.vercel.app (API: https://intellicredit-api.vercel.app, Neon in Singapore).
+> Deployed and verified on 2026-11-29. The results are in [BUILD_STATUS.md](BUILD_STATUS.md) §0a. Sign in with
+> the synthetic demo accounts (README); the demo password is set when seeding, not published.
+
 > [!IMPORTANT]
 > **Hobby is for personal, non-commercial use.** Use synthetic demonstration data only, never real borrower
 > documents. For anything beyond a demo, use the Docker Compose deployment
@@ -13,13 +18,13 @@ challenger and CAM PDF/DOCX rendering. It is triggered by authenticated requests
 ## Architecture
 
 ```text
-Browser ──HTTPS──► Vercel project "intellicredit-web" (Next.js, region bom1)
+Browser ──HTTPS──► Vercel project "intellicredit-web" (Next.js, region sin1)
                      │  /api/*  rewrite (proxied, first-party cookie)
                      ▼
-                   Vercel project "intellicredit-api" (FastAPI as one Python function, region bom1, max 300 s)
+                   Vercel project "intellicredit-api" (FastAPI as one Python function, region sin1, max 300 s)
                      │  TLS, app role intellicredit_app (row-level security), no connection pool (DB_POOL=null)
                      ▼
-                   Neon PostgreSQL 16 + pgvector (ap-south-1)
+                   Neon PostgreSQL 16 + pgvector (Singapore, sin1)
                      tables: application data · processing_jobs · stored_files · rate_limit_buckets · login_failures
 ```
 
@@ -93,8 +98,13 @@ quota (`OCR_THREADS` overrides). This also speeds up the CPU-limited Docker work
 ## Prerequisites
 
 - A Vercel account (Hobby) and the Vercel CLI: `npm i -g vercel`, then `vercel login`. You sign in yourself.
-- A PostgreSQL 16 database with pgvector. Free options: **Neon** created directly at neon.tech, or through Vercel
-  Marketplace (Storage → Neon), in region `aws-ap-south-1` (Mumbai) to match the functions' `bom1` region.
+- Both `vercel.json` files pin the framework (`fastapi`, `nextjs`). Without that, a project created from the CLI
+  has no preset: the API build fails ("doesn't match any Serverless Functions inside the `api` directory") and the
+  web app serves only 404s.
+- A PostgreSQL 16 database with pgvector. Free option: **Neon** through Vercel Marketplace (Storage → Neon, or
+  `vercel integration add neon --prefix NEON …`). Neon on Vercel offers `cle1, iad1, pdx1, fra1, lhr1, syd1, sin1,
+  gru1` — not Mumbai — so this deployment uses **Singapore (`sin1`)** and runs the functions there too
+  (`vercel.json`), keeping every database round trip in-region. Data is synthetic, so residency is not a concern.
 - This repository with the backend virtualenv installed locally (README → Option B), used to migrate and seed the
   database.
 
@@ -119,8 +129,11 @@ Run migrations, create the RLS-restricted role and (optionally) seed the synthet
 MIGRATION_DATABASE_URL='postgresql+psycopg://OWNER:PASSWORD@ep-xxx.ap-south-1.aws.neon.tech/neondb?sslmode=require' APP_DB_PASSWORD='<app role password>' DATABASE_URL='postgresql+psycopg://intellicredit_app:<app role password>@ep-xxx-pooler.ap-south-1.aws.neon.tech/neondb?sslmode=require' DEMO_PASSWORD='<choose one>' SEED=1 deploy/vercel/setup-database.sh
 ```
 
-The seed processes the three synthetic cases on your machine and stores their documents in PostgreSQL. Rehearsed
-against PostgreSQL 16 with a non-superuser owner, it takes about 14 s.
+The seed processes the three synthetic cases on your machine and stores their documents in PostgreSQL. It takes
+about 14 s against a local database and about 3 minutes against Neon in Singapore from India, because every query
+makes a round trip. Re-running is safe: `create-app-role` changes only the attributes that differ, because Neon's
+owner may not set `SUPERUSER` or `BYPASSRLS` clauses. Add `SEED_ARGS=--reset` to recreate only the synthetic demo
+organisations. Neon's owner role has `BYPASSRLS`, which is why the API must use the `intellicredit_app` role.
 
 ## 2. API project
 
@@ -146,7 +159,6 @@ Set the environment variables (Production) in the Vercel dashboard or with `verc
 | `COOKIE_SECURE` | `true` |
 | `ALLOW_REGISTRATION` | `false` |
 | `CORS_ORIGINS` | `https://<web project domain>` |
-| `CLIENT_IP_HEADER` | `x-real-ip` (Vercel sets it; check that audit-log IPs are real client addresses after deploying) |
 | Optional | `LLM_PROVIDER=anthropic` + `LLM_API_KEY`, `EMBEDDING_PROVIDER=voyage` + `EMBEDDING_API_KEY`, `SEARCH_PROVIDER` + its key ([PROVIDERS.md](PROVIDERS.md)) |
 
 The API refuses to start on Vercel with `STORAGE_BACKEND=local`, a background `JOB_BACKEND`, or Redis rate limits
@@ -158,7 +170,7 @@ vercel deploy --prod
 
 `backend/pyproject.toml` (with `uv.lock`) is the runtime dependency set for Vercel. It leaves out Celery, Redis,
 pytest and the training-only scikit-learn and matplotlib, and uses headless OpenCV. `backend/vercel.json` sets
-region `bom1`, `maxDuration` 300 s and the files excluded from the bundle. Docker keeps using `requirements.txt`.
+region `sin1`, `maxDuration` 300 s and the files excluded from the bundle. Docker keeps using `requirements.txt`.
 
 ## 3. Web project
 
@@ -188,8 +200,11 @@ cd backend && DEMO_PASSWORD='<seed password>' .venv/bin/python scripts/security_
 ```
 
 `verify_stack.py` drives request-mode jobs itself, the same way the web app does. Also check in the browser:
-login and logout, an XLSX/DOCX/PNG upload, the reviewer decision, and that audit-log IP addresses are real client
-addresses (see `CLIENT_IP_HEADER`).
+login and logout, an XLSX/DOCX/PNG upload, and the reviewer decision.
+
+Client IPs need no extra setting: Vercel overwrites `X-Forwarded-For` at its edge, and the API's trusted-proxy
+handling records the real client address (verified live: a client-supplied `X-Forwarded-For`/`X-Real-IP` was
+ignored). `CLIENT_IP_HEADER` exists for platforms that only expose the address in a dedicated header.
 
 ## Operations
 

@@ -1,6 +1,9 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "regions": ["bom1"],
+  "framework": "fastapi",
+  "regions": [
+    "sin1"
+  ],
   "functions": {
     "app/main.py": {
       "maxDuration": 300,

@@ -25,7 +25,7 @@ Goal: run the real application on Vercel Hobby with no Celery worker, no Redis a
   case a runtime skips the ASGI lifespan.
 - **Vercel packaging.** `backend/pyproject.toml` + `uv.lock` hold the runtime-only dependency set, with headless
   OpenCV and no Celery, Redis, pytest, scikit-learn, matplotlib or LightGBM/SciPy. `backend/vercel.json` and
-  `frontend/vercel.json` set region `bom1` and 300 s. DejaVu fonts are bundled for the CAM PDF, with their license.
+  `frontend/vercel.json` set region `sin1` (Neon on Vercel has no Mumbai region) and 300 s. DejaVu fonts are bundled for the CAM PDF, with their license.
 - **NumPy LightGBM scorer.** `ai_engine/risk_model/challenger/treemodel.py` scores the same `model.txt` with the
   same TreeSHAP when LightGBM is not installed. It matches LightGBM to within 1e-10 on 400 rows covering missing
   values, zeros and exact thresholds.
@@ -49,8 +49,34 @@ CPU quota (`OCR_THREADS` overrides). This also speeds up the CPU-limited Docker 
 | Operation profile at 1 vCPU / 2 GB with `VERCEL=1` (table in DEPLOYMENT_VERCEL.md) | All operations completed in one request each. Slowest: 10-page scanned PDF 66 s; peak memory 893 MB |
 | `vercel build` (Vercel CLI, local) | API: dependencies read from `uv.lock`, bundle **463.41 MB, under the 500 MB Python limit** (583.64 MB before removing LightGBM/SciPy). Vercel bundles part of it and installs the rest at function start |
 
-**Not verified:** a real Vercel deployment and Neon database (that needs the account owner's sign-in), cold-start
-time with Vercel's runtime dependency installation, and client-IP attribution through the web-to-API rewrite.
+**Live deployment (2026-11-29)**
+
+https://intellicredit-web.vercel.app, with the API at https://intellicredit-api.vercel.app, region `sin1`, and Neon
+PostgreSQL in Singapore. Neon on Vercel has no Mumbai region. The database was prepared with
+`deploy/vercel/setup-database.sh`: migrations 0003, the `intellicredit_app` role (no superuser, no BYPASSRLS),
+31 FORCE-RLS tables, and the synthetic seed (2 organisations, 9 documents, 10 completed jobs, 1 CAM).
+
+| Live check | Result |
+|---|---|
+| `/api/v1/ready` (API and through the web proxy) | 200 in 0.3–0.8 s: database ok, migrations 0003, storage ok; `/api/docs` 404 |
+| Web security headers | HSTS (Vercel), X-Frame-Options, nosniff, Referrer-Policy |
+| Session cookie through the proxy | `HttpOnly; Secure; SameSite=lax` |
+| `verify_stack.py --base https://intellicredit-web.vercel.app` | **PASS**: 3 documents processed by request-driven jobs in 6.3 s; reconciliation; recommendation; challenger p=0.027 (identical to the LightGBM Docker run); CAM in 3.6 s; PDF/DOCX download; PDF amount matches the database; audit; cross-organisation 404 |
+| `security_probe.py` (Neon owner and app-role passwords as secret values) | **ALL PASS**, including PostgreSQL-backed login throttling (429 with Retry-After) |
+| Format and OCR processing (one `run-next` request each) | XLSX 2.5 s; DOCX 0.6 s; PNG (OCR) 7.6 s; 3-page scanned PDF (OCR) 17.3 s; all completed with extracted metrics |
+| Upload limit | 4.2 MB refused with `file_too_large` |
+| Five Cs, assistant (extractive), reviewer decision, audit, registration disabled, logout revocation | Passed |
+| Client IP in the audit log | The real public IP is recorded; a client-supplied `X-Forwarded-For`/`X-Real-IP` is ignored, so `CLIENT_IP_HEADER` is not needed |
+
+Fixed during deployment:
+
+- **Re-running `create-app-role` failed on Neon.** Its ALTER statement included `NOSUPERUSER`, which only a
+  superuser may set. It now changes only the attributes that differ, and checks the role afterwards (new test).
+- **Both Vercel projects needed a pinned framework** in `vercel.json`. Without it, the API build failed and the web
+  app served 404s.
+
+**Not measured:** a true cold start after a long idle period, including Vercel's start-time installation of the
+dependencies it does not bundle.
 
 ## 0. Compute Engine deployment preparation (2026-11-29)
 

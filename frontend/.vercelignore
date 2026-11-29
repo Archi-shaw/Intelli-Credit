@@ -1,0 +1,9 @@
+# Never upload local environments, secrets, builds or test output to Vercel.
+.env
+.env.*
+node_modules
+.next
+.next-e2e
+test-results
+playwright-report
+tsconfig.tsbuildinfo

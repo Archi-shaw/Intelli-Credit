@@ -529,7 +529,8 @@ outside production.
   Let's Encrypt, IAP-only SSH, daily disk snapshots and nightly application backups. Scripts in
   [`deploy/compute-engine/`](deploy/compute-engine/). **Rehearsed locally (production overlay behind nginx/TLS, all
   verification scripts passing); not yet deployed to a Google Cloud project — no public URL.**
-- **Vercel Hobby (portfolio demo, no worker, no Redis)** — [docs/DEPLOYMENT_VERCEL.md](docs/DEPLOYMENT_VERCEL.md):
+- **Vercel Hobby (portfolio demo, no worker, no Redis)** — **live at https://intellicredit-web.vercel.app**
+  (synthetic data only) — [docs/DEPLOYMENT_VERCEL.md](docs/DEPLOYMENT_VERCEL.md):
   Next.js and the FastAPI API as two Vercel projects plus a free Neon PostgreSQL database. Processing is
   request-driven (`JOB_BACKEND=request`), with documents, rate limits and login lockout stored in PostgreSQL. The
   same extraction, OCR, reconciliation, scoring and CAM code runs, profiled at 1 vCPU / 2 GB, with Hobby's limits
@@ -559,8 +560,9 @@ Results of the latest full run (2026-11-27), detailed in [docs/BUILD_STATUS.md](
   lending model**. It is excluded from decisions by design.
 - **AI provider keys required.** Claude, Voyage and the search providers need your own API keys; their successful
   live paths have not yet been exercised.
-- **Not deployed.** The Compute Engine and Cloud Run packages are prepared (the Compute Engine one rehearsed
-  locally) but neither has been run against a real Google Cloud project, so there is no public URL.
+- **Deployment status.** A synthetic-data demonstration runs on Vercel Hobby (https://intellicredit-web.vercel.app),
+  with Hobby's documented limits (uploads ≤ 4 MB; long scanned PDFs exceed request time limits). The Compute Engine
+  and Cloud Run packages are prepared (the Compute Engine one rehearsed locally) but not deployed.
 - **Human review remains necessary.** Recommendations are decision support, not official approvals; every decision
   is made and justified by an authorised reviewer.
 - **Risk indicators are not confirmed fraud.** Findings are potential discrepancies or unusual patterns that need

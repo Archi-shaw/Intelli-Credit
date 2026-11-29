@@ -34,8 +34,21 @@ def create_app_role(password: str) -> None:
         dbname = conn.execute(text("SELECT current_database()")).scalar()
         exists = conn.execute(text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}).scalar()
         pw = password.replace("'", "''")
-        verb = "ALTER" if exists else "CREATE"
-        conn.execute(text(f"{verb} ROLE {role} WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '{pw}'"))
+        if exists:
+            # Only change attributes that differ: managed PostgreSQL (e.g. Neon) lets a non-superuser owner manage
+            # roles but rejects any SUPERUSER/BYPASSRLS clause, even NOSUPERUSER on a role that already has it.
+            cur = conn.execute(text("SELECT rolcanlogin, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole "
+                                    "FROM pg_roles WHERE rolname = :r"), {"r": role}).one()
+            attrs = [clause for has, want, clause in (
+                (cur.rolcanlogin, True, "LOGIN"), (cur.rolsuper, False, "NOSUPERUSER"),
+                (cur.rolbypassrls, False, "NOBYPASSRLS"), (cur.rolcreatedb, False, "NOCREATEDB"),
+                (cur.rolcreaterole, False, "NOCREATEROLE")) if bool(has) != want]
+            conn.execute(text(f"ALTER ROLE {role} WITH {' '.join(attrs)} PASSWORD '{pw}'"))
+        else:
+            conn.execute(text(f"CREATE ROLE {role} WITH LOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE PASSWORD '{pw}'"))
+        flags = conn.execute(text("SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = :r"), {"r": role}).one()
+        if flags.rolsuper or flags.rolbypassrls:
+            raise SystemExit(f"Role {role} must not be a superuser or bypass row-level security.")
         conn.execute(text(f'GRANT CONNECT ON DATABASE "{dbname}" TO {role}'))
         conn.execute(text(f"GRANT USAGE ON SCHEMA public TO {role}"))
         conn.execute(text(f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}"))

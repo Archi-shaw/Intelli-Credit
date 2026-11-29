@@ -267,3 +267,22 @@ def test_vercel_refuses_disk_storage_and_background_threads(monkeypatch):
     assert "STORAGE_BACKEND" in problems and "JOB_BACKEND" in problems and "RATE_LIMIT_BACKEND" in problems
     good = Settings(JOB_BACKEND="request", STORAGE_BACKEND="database", RATE_LIMIT_BACKEND="postgres")
     assert good.production_problems() == []
+
+
+def test_create_app_role_is_rerunnable_and_never_privileged(db_clean):
+    """Re-running role setup (e.g. to rotate the password) must work and keep the role unprivileged."""
+    from sqlalchemy import create_engine, text
+
+    from app.cli import create_app_role
+    from app.core.config import settings
+    from tests.conftest import APP_PW
+
+    create_app_role(APP_PW)  # role exists: ALTER path, only differing attributes
+    eng = create_engine(settings.migration_url, future=True)
+    try:
+        with eng.connect() as c:
+            row = c.execute(text("SELECT rolsuper, rolbypassrls, rolcanlogin FROM pg_roles WHERE rolname = :r"),
+                            {"r": settings.DB_APP_ROLE}).one()
+    finally:
+        eng.dispose()
+    assert (row.rolsuper, row.rolbypassrls, row.rolcanlogin) == (False, False, True)

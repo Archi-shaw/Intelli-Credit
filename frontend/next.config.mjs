@@ -22,6 +22,11 @@ const nextConfig = {
   async rewrites() {
     return [{ source: "/api/:path*", destination: `${backend}/api/:path*` }];
   },
+  // Public demo builds have no sign-in or sign-up pages: visitors go straight to the workspace.
+  async redirects() {
+    if (process.env.NEXT_PUBLIC_DEMO_MODE !== "1") return [];
+    return ["/login", "/register"].map((source) => ({ source, destination: "/", permanent: false }));
+  },
   async headers() {
     return [
       {

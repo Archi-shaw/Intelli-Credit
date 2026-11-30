@@ -9,7 +9,7 @@ import { useEffect, useState } from "react";
 import { Badge, LoadingBlock } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
 import { date, label } from "@/lib/format";
-import { useLogout, useMe, useSessionGuard } from "@/lib/session";
+import { DEMO_MODE, useLogout, useMe, useSessionGuard, useSwitchDemoRole } from "@/lib/session";
 import { cn } from "@/lib/utils";
 
 const NAV = [
@@ -65,12 +65,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const logout = useLogout();
+  const switchRole = useSwitchDemoRole();
 
   useEffect(() => {
-    if (error && error.status === 401) router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    if (!DEMO_MODE && error && error.status === 401) router.replace(`/login?next=${encodeURIComponent(pathname)}`);
   }, [error, router, pathname]);
 
-  if (isLoading || !me) return <div className="min-h-screen"><LoadingBlock label="Checking your session…" /></div>;
+  if (isLoading || !me) return <div className="min-h-screen"><LoadingBlock label={DEMO_MODE ? "Opening the demo workspace…" : "Checking your session…"} /></div>;
 
   const active = (href: string) => (href === "/" ? pathname === "/" : pathname === href || (pathname.startsWith(href + "/") && !(href === "/assessments" && pathname === "/assessments/new")));
 
@@ -104,7 +105,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <div className="text-sm font-medium">{me.user.full_name}</div>
               <div className="text-xs text-muted-foreground">{label(me.role)}</div>
             </div>
-            <button onClick={logout} className="rounded-md p-2 text-muted-foreground hover:bg-muted" aria-label="Sign out" title="Sign out"><LogOut className="size-4" /></button>
+            {DEMO_MODE ? (
+              <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                <span className="hidden sm:inline">View as</span>
+                <select aria-label="Demo role" value={me.role} onChange={(e) => switchRole(e.target.value as "analyst" | "reviewer").catch(() => {})}
+                  className="rounded-md border bg-card px-2 py-1 text-sm text-foreground">
+                  <option value="analyst">Analyst</option>
+                  <option value="reviewer">Reviewer</option>
+                </select>
+              </label>
+            ) : (
+              <button onClick={logout} className="rounded-md p-2 text-muted-foreground hover:bg-muted" aria-label="Sign out" title="Sign out"><LogOut className="size-4" /></button>
+            )}
           </div>
         </header>
         <main className="mx-auto w-full max-w-[1400px] flex-1 px-6 py-6">{children}</main>

@@ -397,6 +397,10 @@ cd backend && .venv/bin/celery -A app.workers.celery_app worker --loglevel=INFO 
 
 ### Demo accounts and synthetic data
 
+> The public demo at https://intellicredit-web.vercel.app runs in **demo mode**. There is no sign-in page:
+> you open the synthetic workspace as the demo analyst, and **View as** switches to the reviewer.
+> Self-hosted deployments keep normal sign-in ([docs/DEPLOYMENT_VERCEL.md](docs/DEPLOYMENT_VERCEL.md#demo-mode-no-sign-in-page)).
+
 The seed creates two organisations and pushes three **synthetic** borrower cases through the real pipeline.
 
 | Account | Role | Organisation |

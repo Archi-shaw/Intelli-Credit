@@ -15,7 +15,7 @@ from app.core.deps import CurrentUser, client_ip, get_current_user
 from app.core.errors import ConflictError, ForbiddenError, UnauthorizedError
 from app.core.security import create_access_token, hash_password, login_throttle, verify_password
 from app.models import Membership, Organization, RevokedToken, ScoringPolicy, User
-from app.schemas.requests import LoginIn, RegisterIn
+from app.schemas.requests import DemoLoginIn, LoginIn, RegisterIn
 from app.services import audit
 from ai_engine.risk_model.policy import get_default_policy
 
@@ -92,6 +92,40 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     db.commit()
     _set_cookie(response, token)
     return _session_payload(user, org, membership.role, token, exp)
+
+
+# Seeded demo accounts a public demo may hand out (app/seed/demo.py). Admin is deliberately absent.
+DEMO_ACCOUNTS = {"analyst": "analyst@meridian.example", "reviewer": "reviewer@meridian.example"}
+
+
+@router.post("/demo")
+def demo_login(request: Request, response: Response, body: DemoLoginIn | None = None, db: Session = Depends(get_db)):
+    """Password-less sign-in for a public portfolio demo (DEMO_AUTO_LOGIN=true). Hidden (404) otherwise.
+
+    Issues an ordinary session for the seeded demo analyst or reviewer, so every normal control still applies:
+    RBAC, segregation of duties, organisation scoping and row-level security, audit logging and rate limits.
+    Refuses unless the account belongs to an organisation flagged as demo (synthetic data).
+    """
+    from app.core.errors import NotFoundError
+
+    if not settings.DEMO_AUTO_LOGIN:
+        raise NotFoundError("Not found.")
+    role = (body or DemoLoginIn()).role
+    user = db.scalar(select(User).where(func.lower(User.email) == DEMO_ACCOUNTS[role]))
+    membership = user and db.scalar(select(Membership).where(Membership.user_id == user.id, Membership.role == role))
+    org = membership and db.get(Organization, membership.organization_id)
+    if not (user and user.is_active and membership and org and org.is_demo):
+        raise ForbiddenError("The demo workspace is not available. Seed the synthetic demo data first.",
+                             code="demo_unavailable")
+    apply_tenant(db, org.id)
+    user.last_login_at = utcnow()
+    token, _jti, exp = create_access_token(user.id, org.id, role)
+    audit.record(db, organization_id=org.id, user_id=user.id, action="auth.demo_login",
+                 summary=f"Demo visitor signed in as {role}", entity_type="user", entity_id=user.id,
+                 ip_address=client_ip(request))
+    db.commit()
+    _set_cookie(response, token)
+    return _session_payload(user, org, role, token, exp)
 
 
 @router.post("/logout")

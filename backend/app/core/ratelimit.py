@@ -289,7 +289,7 @@ class LocalBackend:
 
 # ---------------------------------------------------------------------------------------------- policy
 
-AUTH_PATHS = {"/api/v1/auth/login", "/api/v1/auth/register"}
+AUTH_PATHS = {"/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/demo"}
 EXEMPT_PATHS = {"/api/v1/health", "/api/v1/ready"}
 AI_RE = re.compile(r"^/api/v1/(assessments/\d+/(chat|research)|system/integrations/[a-z_-]+/test)$")
 PROCESSING_RE = re.compile(

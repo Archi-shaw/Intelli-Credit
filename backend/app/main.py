@@ -56,6 +56,8 @@ async def lifespan(app: FastAPI):
             recover_jobs()
         except Exception as exc:  # noqa: BLE001 - DB may not be migrated yet; readiness will report it
             log.error("job recovery skipped: %s", exc)
+    if settings.DEMO_AUTO_LOGIN:
+        log.warning("DEMO_AUTO_LOGIN is enabled: anyone can open the synthetic demo workspace without a password")
     log.info("startup complete", extra={"ctx": {"environment": settings.ENVIRONMENT, "job_backend": settings.JOB_BACKEND}})
     yield
     await limiter.aclose()

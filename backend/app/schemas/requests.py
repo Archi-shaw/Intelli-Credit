@@ -51,6 +51,10 @@ def _password(v: str) -> str:
     return v
 
 
+class DemoLoginIn(Strict):
+    role: Literal["analyst", "reviewer"] = "analyst"
+
+
 class LoginIn(Strict):
     email: EmailStr
     password: str = Field(min_length=1, max_length=200)

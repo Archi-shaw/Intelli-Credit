@@ -7,8 +7,9 @@ challenger and CAM PDF/DOCX rendering. It is triggered by authenticated requests
 
 > [!NOTE]
 > **Live:** https://intellicredit-web.vercel.app (API: https://intellicredit-api.vercel.app, Neon in Singapore).
-> Deployed and verified on 2026-11-29. The results are in [BUILD_STATUS.md](BUILD_STATUS.md) §0a. Sign in with
-> the synthetic demo accounts (README); the demo password is set when seeding, not published.
+> Deployed and verified on 2026-11-29. The results are in [BUILD_STATUS.md](BUILD_STATUS.md) §0a. **Demo mode**
+> is on: there is no sign-in or sign-up page, and visitors open the synthetic Meridian workspace directly, as the
+> demo analyst. A **View as** switch in the header changes to the demo reviewer.
 
 > [!IMPORTANT]
 > **Hobby is for personal, non-commercial use.** Use synthetic demonstration data only, never real borrower
@@ -158,6 +159,7 @@ Set the environment variables (Production) in the Vercel dashboard or with `verc
 | `LLM_TIMEOUT_SECONDS` | `60` |
 | `COOKIE_SECURE` | `true` |
 | `ALLOW_REGISTRATION` | `false` |
+| `DEMO_AUTO_LOGIN` | `true` for a public portfolio demo (see *Demo mode* below), otherwise leave unset |
 | `CORS_ORIGINS` | `https://<web project domain>` |
 | Optional | `LLM_PROVIDER=anthropic` + `LLM_API_KEY`, `EMBEDDING_PROVIDER=voyage` + `EMBEDDING_API_KEY`, `SEARCH_PROVIDER` + its key ([PROVIDERS.md](PROVIDERS.md)) |
 
@@ -182,6 +184,7 @@ cd frontend && vercel link --project intellicredit-web
 |---|---|
 | `BACKEND_URL` | `https://<api project domain>` (read at build time; the browser never calls it directly) |
 | `NEXT_PUBLIC_MAX_UPLOAD_MB` | `4` |
+| `NEXT_PUBLIC_DEMO_MODE` | `1` for a public portfolio demo (pairs with `DEMO_AUTO_LOGIN` on the API) |
 
 ```bash
 vercel deploy --prod
@@ -205,6 +208,23 @@ login and logout, an XLSX/DOCX/PNG upload, and the reviewer decision.
 Client IPs need no extra setting: Vercel overwrites `X-Forwarded-For` at its edge, and the API's trusted-proxy
 handling records the real client address (verified live: a client-supplied `X-Forwarded-For`/`X-Real-IP` was
 ignored). `CLIENT_IP_HEADER` exists for platforms that only expose the address in a dedicated header.
+
+## Demo mode (no sign-in page)
+
+With `DEMO_AUTO_LOGIN=true` on the API and `NEXT_PUBLIC_DEMO_MODE=1` on the web build:
+
+- `/login` and `/register` redirect to `/`. A visitor without a session is signed in automatically through
+  `POST /api/v1/auth/demo` as the seeded **analyst**. **View as** in the header switches between analyst and
+  reviewer (replacing sign-out), so the review and approval step can be tried as well. Segregation of duties still
+  applies: the reviewer cannot approve an assessment the same account prepared, and analyst-created ones are fine.
+- The endpoint only hands out the seeded analyst or reviewer of an organisation flagged `is_demo`, never admin.
+  It returns 404 when the flag is off and 403 when there is no seeded demo workspace. Every other control is
+  unchanged: RBAC, organisation scoping and row-level security, CSRF header, audit log (`auth.demo_login`), and
+  rate limits (it counts as a login attempt per IP).
+- **Trade-offs to accept for a public demo:** every visitor shares the demo workspace and can see what others
+  uploaded. Per-user rate limits are shared too. Uploads count against Neon's free storage. Use synthetic files
+  only. To start over, re-seed with `SEED=1 SEED_ARGS=--reset deploy/vercel/setup-database.sh`.
+- Turning it off: remove both variables and redeploy both projects. The normal sign-in page returns.
 
 ## Operations
 

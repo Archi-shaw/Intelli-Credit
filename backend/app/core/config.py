@@ -126,6 +126,9 @@ class Settings(BaseSettings):
 
     # --- Demo ---
     DEMO_MODE: bool = True
+    # Public portfolio demos only: POST /auth/demo signs a visitor in, without a password, as the seeded demo
+    # analyst or reviewer, and only into an organisation flagged is_demo (synthetic data). Never admin.
+    DEMO_AUTO_LOGIN: bool = False
     SYNTHETIC_DATA_DIR: str = str(REPO_DIR / "data" / "synthetic")
 
     @field_validator("STORAGE_DIR", "SYNTHETIC_DATA_DIR", "CHALLENGER_MODEL_DIR", mode="before")

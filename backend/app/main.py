@@ -1,6 +1,7 @@
 """FastAPI application entry point.
 
 Run (development):  uvicorn app.main:app --reload --port 8001
+Vercel:             detected automatically (``app/main.py`` exporting ``app``); see backend/vercel.json.
 """
 from __future__ import annotations
 
@@ -46,7 +47,8 @@ async def lifespan(app: FastAPI):
     from app.services import handlers  # noqa: F401  (register job handlers)
     from app.services.jobs import recover_jobs, shutdown
 
-    storage.storage_root()
+    if settings.STORAGE_BACKEND == "local":
+        storage.storage_root()
     from app.core.ratelimit import limiter
 
     limiter.configure()
@@ -71,6 +73,17 @@ def create_app() -> FastAPI:
                   docs_url="/api/docs" if settings.ENVIRONMENT != "production" else None,
                   openapi_url="/api/openapi.json" if settings.ENVIRONMENT != "production" else None, redoc_url=None,
                   swagger_ui_oauth2_redirect_url="/api/docs/oauth2-redirect" if settings.ENVIRONMENT != "production" else None)
+
+    unconfigured = settings.deployment_problems()
+
+    @app.middleware("http")
+    async def _require_configuration(request: Request, call_next):
+        # Vercel deployment without its required settings: fail closed (no development defaults in public).
+        if unconfigured and request.url.path not in ("/health", "/api/v1/health", "/health/runtime", "/api/v1/health/runtime"):
+            return JSONResponse(status_code=503, content={"error": {
+                "code": "deployment_not_configured", "details": {"missing": unconfigured},
+                "message": "This deployment is not configured yet. Set the missing environment variables in Vercel and redeploy."}})
+        return await call_next(request)
 
     @app.middleware("http")
     async def _limit_body(request: Request, call_next):

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.api import serializers as S
 from app.api.routes.auth import PERMISSIONS
 from app.core.database import apply_tenant, get_db
-from app.core.deps import CurrentUser, client_ip, get_current_user, require_admin, require_any
+from app.core.deps import CurrentUser, client_ip, get_current_user, require_admin, require_any, require_staff
 from app.core.errors import ConflictError, NotFoundError, ValidationFailed
 from app.core.security import hash_password
 from app.models import AuditLog, Membership, Notification, Organization, ScoringPolicy, User
@@ -76,7 +76,7 @@ def roles(current: CurrentUser = Depends(require_any)):
 
 
 @router.get("/users")
-def list_users(current: CurrentUser = Depends(require_any), db: Session = Depends(get_db)):
+def list_users(current: CurrentUser = Depends(require_staff), db: Session = Depends(get_db)):
     rows = db.execute(select(User, Membership.role).join(Membership, Membership.user_id == User.id)
                       .where(Membership.organization_id == current.org_id).order_by(User.full_name)).all()
     return {"items": [S.user(u, role) for u, role in rows]}
@@ -129,7 +129,7 @@ def update_user(user_id: int, body: UserUpdateIn, request: Request, current: Cur
 
 
 @router.get("/audit-logs")
-def audit_logs(current: CurrentUser = Depends(require_any), db: Session = Depends(get_db),
+def audit_logs(current: CurrentUser = Depends(require_staff), db: Session = Depends(get_db),
                application_id: int | None = None, action: str | None = Query(default=None, max_length=80),
                limit: int = Query(default=100, ge=1, le=500), offset: int = Query(default=0, ge=0)):
     q = select(AuditLog).where(AuditLog.organization_id == current.org_id)

@@ -27,9 +27,10 @@ def verify_password(password: str, hashed: str) -> bool:
         return False
 
 
-def create_access_token(user_id: int, organization_id: int, role: str) -> tuple[str, str, datetime]:
+def create_access_token(user_id: int, organization_id: int, role: str,
+                        minutes: int | None = None) -> tuple[str, str, datetime]:
     jti = secrets.token_hex(16)
-    expires = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+    expires = datetime.now(timezone.utc) + timedelta(minutes=minutes or settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     payload = {
         "sub": str(user_id),
         "org": organization_id,
@@ -49,8 +50,8 @@ def decode_access_token(token: str) -> dict:
 class LoginThrottle:
     """Failed-login limiter keyed by (email, ip).
 
-    Uses Redis (shared by every API instance) when ``RATE_LIMIT_BACKEND=redis``; keys are SHA-256 hashed so no
-    e-mail addresses are stored in Redis. Falls back to in-process tracking if Redis is unreachable.
+    Uses Redis (shared by every API instance) when ``RATE_LIMIT_BACKEND=redis`` or the ``rate_limit_buckets`` table
+    when ``RATE_LIMIT_BACKEND=postgres``; keys are SHA-256 hashed so no e-mail addresses are stored. Falls back to in-process tracking if Redis is unreachable.
     """
 
     def __init__(self, max_failures: int = 5, window_seconds: int = 900):
@@ -60,6 +61,33 @@ class LoginThrottle:
         self._lock = threading.Lock()
         self._redis = None
         self._redis_down_until = 0.0
+
+    # -- PostgreSQL store (serverless) -------------------------------------------------------------
+    # A token bucket per (email, ip) hash with capacity max_failures refilled over the window: each failure takes a
+    # token; the key is locked while less than one token is left. Same table/function as the request limiter.
+    def _pg(self):
+        if settings.RATE_LIMIT_BACKEND != "postgres" or time.time() < self._redis_down_until:
+            return None
+        from app.core.ratelimit import limiter
+
+        backend = limiter.redis
+        if backend is None or not hasattr(backend, "take_sync"):
+            from app.core.ratelimit import PostgresBackend
+
+            backend = limiter.redis = PostgresBackend()
+        return backend
+
+    def _pg_take(self, key: str, cost: float):
+        pg = self._pg()
+        if pg is None:
+            return None
+        try:
+            row = pg.take_sync([self._rkey(key)], [float(self.max_failures)],
+                               [self.max_failures / (self.window * 1000.0)], cost)
+            return int(row[3])  # tokens remaining (floored)
+        except Exception:  # noqa: BLE001 - fall back to local tracking while the database is unreachable
+            self._redis_down_until = time.time() + settings.RATE_LIMIT_BREAKER_SECONDS
+            return None
 
     # -- shared store ------------------------------------------------------------------------------
     def _client(self):
@@ -94,6 +122,9 @@ class LoginThrottle:
 
     def is_locked(self, key: str) -> bool:
         now = time.time()
+        remaining = self._pg_take(key, 0.0)
+        if remaining is not None:
+            return remaining < 1
 
         def op(r):
             k = self._rkey(key)
@@ -110,6 +141,8 @@ class LoginThrottle:
 
     def record_failure(self, key: str) -> None:
         now = time.time()
+        if self._pg_take(key, 1.0) is not None:
+            return
 
         def op(r):
             k = self._rkey(key)
@@ -124,6 +157,12 @@ class LoginThrottle:
                 self._prune(key, now).append(now)
 
     def reset(self, key: str) -> None:
+        pg = self._pg()
+        if pg is not None:
+            try:
+                pg.delete_prefix_sync(self._rkey(key))
+            except Exception:  # noqa: BLE001
+                pass
         self._shared(lambda r: r.delete(self._rkey(key)))
         with self._lock:
             self._failures.pop(key, None)

@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.api import serializers as S
 from app.core.database import get_db, utcnow
-from app.core.deps import CurrentUser, client_ip, get_application_for_org, require_any, require_contributor, require_reviewer
+from app.core.deps import CurrentUser, client_ip, get_application_for_org, require_any, require_staff, require_contributor, require_reviewer
 from app.core.errors import ForbiddenError, PreconditionFailed, ValidationFailed
 from app.models import AuditLog, ReviewComment, ReviewDecision, User
 from app.schemas.requests import CommentIn, DecisionIn
@@ -108,7 +108,7 @@ def decide(application_id: int, body: DecisionIn, request: Request, current: Cur
 
 
 @router.get("/audit")
-def assessment_audit(application_id: int, current: CurrentUser = Depends(require_any), db: Session = Depends(get_db)):
+def assessment_audit(application_id: int, current: CurrentUser = Depends(require_staff), db: Session = Depends(get_db)):
     a = get_application_for_org(db, application_id, current)
     rows = db.scalars(select(AuditLog).where(AuditLog.organization_id == current.org_id, AuditLog.application_id == a.id)
                       .order_by(AuditLog.id.desc()).limit(500)).all()

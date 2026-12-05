@@ -6,7 +6,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 
 import { Badge, Button, Callout, Card, CardBody, CardHeader, EmptyState, LoadingBlock, statusTone, Table, Td, Th } from "@/components/ui/primitives";
-import { api, errorMessage, fileUrl } from "@/lib/api";
+import { announceJobs, api, errorMessage, fileUrl } from "@/lib/api";
 import { date, inr, label } from "@/lib/format";
 import type { CamReport } from "@/lib/types";
 
@@ -24,7 +24,7 @@ export function CamTab({ appId, hasAssessment }: { appId: number; hasAssessment:
   const preview = useQuery({ queryKey: ["cam-preview", current, currentReport?.status], queryFn: () => api.get<CamReport>(`/cam/${current}`), enabled: !!current && ready });
   const gen = useMutation({
     mutationFn: () => api.post<{ report: CamReport }>(`/assessments/${appId}/cam`),
-    onSuccess: (r) => { toast.success(`CAM v${r.report.version} generation started`); setSelected(r.report.id); qc.invalidateQueries({ queryKey: ["cam", appId] }); qc.invalidateQueries({ queryKey: ["assessment", appId] }); },
+    onSuccess: (r) => { toast.success(`CAM v${r.report.version} generation started`); setSelected(r.report.id); announceJobs(); qc.invalidateQueries({ queryKey: ["cam", appId] }); qc.invalidateQueries({ queryKey: ["assessment", appId] }); },
     onError: (e) => toast.error(errorMessage(e)),
   });
   const c = (ready && preview.data?.content && "meta" in preview.data.content ? preview.data.content : undefined) as undefined | { meta: { synthetic_notice: string | null }; recommendation: { outcome_label: string; recommended_amount: number; requested_amount: number; indicative_rate: number | null } | null; risk: { overall_score: number; risk_category: string; confidence_level: string } | null; reconciliation: { status: string }[]; documents: unknown[]; review: { pending: boolean } };

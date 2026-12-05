@@ -62,6 +62,8 @@ class UploadedDocument(Base, TimestampMixin):
     validation_status: Mapped[str] = mapped_column(String(20), nullable=False, default="pending")
     processing_progress: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     error_message: Mapped[str | None] = mapped_column(Text)
+    # Scanned pages awaiting browser-side OCR (serverless deployments without a server OCR engine).
+    ocr_pending_pages: Mapped[list | None] = mapped_column(JSONType)
     warnings: Mapped[list] = mapped_column(JSONType, nullable=False, default=list)
     detected_unit: Mapped[str | None] = mapped_column(String(20))
     detected_currency: Mapped[str | None] = mapped_column(String(10))

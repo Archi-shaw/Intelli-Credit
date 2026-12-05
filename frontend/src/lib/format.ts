@@ -78,6 +78,7 @@ export const STATUS_LABELS: Record<string, string> = {
   draft: "Draft", documents_pending: "Documents pending", processing: "Processing documents",
   under_analysis: "Under analysis", awaiting_review: "Awaiting review", recommended_approval: "Recommended approval",
   recommended_rejection: "Recommended rejection", approved: "Approved", rejected: "Rejected",
+  awaiting_ocr: "Awaiting browser OCR",
 };
 
 export const OUTCOME_LABELS: Record<string, string> = {

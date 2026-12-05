@@ -17,16 +17,31 @@ class ArtifactError(Exception):
     pass
 
 
+def _load_booster(model_file: Path):
+    """Native LightGBM when it can be loaded; otherwise the verified pure-Python evaluator of the same model.txt
+    (serverless runtimes such as Vercel lack the OpenMP library ``libgomp.so.1`` that lib_lightgbm.so needs)."""
+    try:
+        import lightgbm as lgb
+    except (ImportError, OSError):
+        from ai_engine.risk_model.challenger.textmodel import TextBooster
+
+        return TextBooster(model_file), "python-treeshap"
+    try:
+        return lgb.Booster(model_file=str(model_file)), "lightgbm"
+    except lgb.basic.LightGBMError as exc:
+        raise ValueError(str(exc)) from exc
+
+
 class ChallengerModel:
     def __init__(self, model_dir: str | Path):
-        import lightgbm as lgb
+        from ai_engine.risk_model.challenger.textmodel import TextModelError
 
         self.dir = Path(model_dir)
         try:
             self.manifest = json.loads((self.dir / "manifest.json").read_text())
             self.calibrator = json.loads((self.dir / "calibrator.json").read_text())
-            self.booster = lgb.Booster(model_file=str(self.dir / "model.txt"))
-        except (OSError, ValueError, lgb.basic.LightGBMError) as exc:
+            self.booster, self.engine = _load_booster(self.dir / "model.txt")
+        except (OSError, ValueError, TextModelError) as exc:
             raise ArtifactError(f"Challenger artifact at {self.dir} is unreadable: {exc}") from exc
         names = [f["name"] for f in self.manifest.get("features", [])]
         if names != FEATURE_NAMES or self.booster.feature_name() != FEATURE_NAMES:

@@ -81,6 +81,9 @@ def get_current_user(request: Request, db: Session = Depends(get_db)) -> Current
     )
     if not membership:
         raise UnauthorizedError("Organisation membership not found.")
+    if membership.role == "guest" and request.method not in SAFE_METHODS and request.url.path != "/api/v1/auth/logout":
+        raise ForbiddenError("The guest demo is read-only. Create a free account to upload your own documents.",
+                             code="guest_read_only")
     org = db.get(Organization, membership.organization_id)
     apply_tenant(db, org.id)
     exp = datetime.fromtimestamp(int(payload["exp"]), tz=timezone.utc)
@@ -100,7 +103,10 @@ def require_roles(*roles: str):
 require_admin = require_roles("admin")
 require_analyst = require_roles("admin", "analyst")
 require_reviewer = require_roles("admin", "reviewer")
-require_any = require_roles("admin", "analyst", "reviewer")
+require_staff = require_roles("admin", "analyst", "reviewer")  # organisation members (excludes demo guests)
+# Read access. Includes the read-only "guest" role of the synthetic demo organisation; get_current_user rejects every
+# non-GET request from a guest, so guests can never change data even on endpoints guarded by require_any.
+require_any = require_roles("admin", "analyst", "reviewer", "guest")
 require_contributor = require_roles("admin", "analyst", "reviewer")  # notes / comments
 
 

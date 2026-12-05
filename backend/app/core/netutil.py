@@ -35,7 +35,25 @@ def _is_trusted(ip: str) -> bool:
     return any(addr in n for n in _trusted(settings.TRUSTED_PROXIES))
 
 
+def _vercel_client_ip(request: Request) -> str | None:
+    """On Vercel the platform edge sets these headers itself (client-supplied values are overwritten), and a function
+    cannot be reached except through that edge, so the first address is the real client."""
+    for header in ("x-vercel-forwarded-for", "x-real-ip", "x-forwarded-for"):
+        value = request.headers.get(header, "").split(",")[0].strip()
+        if value:
+            try:
+                ipaddress.ip_address(value)
+                return value
+            except ValueError:
+                continue
+    return None
+
+
 def client_ip(request: Request) -> str | None:
+    if settings.on_vercel:
+        ip = _vercel_client_ip(request)
+        if ip:
+            return ip
     peer = request.client.host if request.client else None
     if not peer or not _is_trusted(peer):
         return peer

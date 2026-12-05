@@ -1,11 +1,10 @@
-"""CAM PDF renderer (ReportLab). Uses DejaVu Sans (bundled with matplotlib) so ₹ renders correctly."""
+"""CAM PDF renderer (ReportLab). Uses DejaVu Sans (bundled in reporting/fonts) so ₹ renders correctly."""
 from __future__ import annotations
 
 import io
 import os
 from xml.sax.saxutils import escape
 
-import matplotlib
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
 from reportlab.lib.pagesizes import A4
@@ -17,7 +16,9 @@ from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemp
 
 from reporting.generators.common import LOAN_TYPES, SECTIONS, evidence_references, inr, label, lakh, missing_items, pct, ratio
 
-_FONT_DIR = os.path.join(os.path.dirname(matplotlib.__file__), "mpl-data", "fonts", "ttf")
+# DejaVu fonts ship with the app (license: reporting/fonts/LICENSE_DEJAVU) so the serverless bundle needs no
+# matplotlib just for its font files.
+_FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fonts")
 _registered = False
 
 NAVY = colors.HexColor("#0f2a4a")

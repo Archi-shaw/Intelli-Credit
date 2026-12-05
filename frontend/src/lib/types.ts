@@ -1,4 +1,4 @@
-export type Role = "admin" | "analyst" | "reviewer";
+export type Role = "admin" | "analyst" | "reviewer" | "guest";
 
 export interface User { id: number; email: string; full_name: string; title: string | null; is_active: boolean; role: Role | null; last_login_at: string | null }
 export interface Me { user: User; role: Role; organization: { id: number; name: string; slug: string; is_demo: boolean }; permissions: string[] }
@@ -27,13 +27,14 @@ export interface Assessment {
     latest_cam: CamReport | null; review: { decision: string; at: string } | null };
 }
 
-export interface Job { id: number; job_type: string; status: string; progress: number; message: string | null; error: string | null; attempts: number }
+export interface Job { id: number; job_type: string; status: string; progress: number; message: string | null; error: string | null; attempts: number; stage?: string | null }
 export interface Doc {
   id: number; application_id: number; category: string; suggested_category: string | null; classification_confidence: number | null;
   original_filename: string; file_kind: string; file_size: number; page_count: number | null; ocr_used: boolean; ocr_confidence: number | null;
   processing_status: string; extraction_status: string; processing_progress: number; error_message: string | null; warnings: string[];
   detected_unit: string | null; detected_periods: string[]; is_synthetic: boolean; created_at: string; processed_at: string | null;
   metric_count: number | null; average_confidence: number | null; latest_job?: Job | null; previewable?: boolean;
+  ocr_pending_pages?: number[];
 }
 export interface Metric {
   id: number; document_id: number; metric_key: string; label: string; period_label: string | null; value: number | null;

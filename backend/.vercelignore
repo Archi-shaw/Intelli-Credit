@@ -1,0 +1,12 @@
+# Not part of the Vercel Python function (see vercel.json excludeFiles for the bundle itself)
+.venv
+storage
+tests
+.pytest_cache
+__pycache__
+*.pyc
+.env
+.env.*
+Dockerfile
+.dockerignore
+docker-entrypoint.sh

@@ -136,8 +136,8 @@ def _parse_pdf(data: bytes, ocr: OCREngine | None) -> ParsedDocument:
             if text.strip():
                 pages.append(PageContent(page_number=idx + 1, text=text, method="text"))
             continue
-        pix = page.get_pixmap(dpi=220)
-        result = ocr.image_to_text(pix.tobytes("png"))
+        png = page.get_pixmap(dpi=220).tobytes("png") if getattr(ocr, "needs_image", True) else b""
+        result = ocr.image_to_text(png, page_number=idx + 1)
         ocr_pages += 1
         ocr_confs.append(result.confidence)
         if result.confidence < 0.6:
@@ -274,7 +274,7 @@ def _parse_image(data: bytes, ocr: OCREngine | None) -> ParsedDocument:
         raise DocumentParseError("corrupt_file", "The image file is corrupt or unreadable.") from exc
     if ocr is None:
         raise DocumentParseError("ocr_unavailable", "No OCR engine is configured, so this image cannot be read.")
-    result = ocr.image_to_text(data)
+    result = ocr.image_to_text(data, page_number=1)
     if not result.text.strip():
         raise DocumentParseError("ocr_no_text", "OCR could not recognise any text in this image.")
     warnings = []

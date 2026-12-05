@@ -12,9 +12,12 @@ documents, identify inconsistencies, understand financial risk and generate evid
 ![Next.js](https://img.shields.io/badge/Next.js-15-000000?logo=nextdotjs&logoColor=white)
 ![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178C6?logo=typescript&logoColor=white)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?logo=postgresql&logoColor=white)
-![Redis](https://img.shields.io/badge/Redis-7-DC382D?logo=redis&logoColor=white)
-![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white)
+![Vercel](https://img.shields.io/badge/Vercel-Hobby-000000?logo=vercel&logoColor=white)
+![Supabase](https://img.shields.io/badge/Supabase-Free-3FCF8E?logo=supabase&logoColor=white)
 ![LightGBM](https://img.shields.io/badge/LightGBM-4.7-9ACD32)
+
+**Live (free tier):** [intelli-credit-web.vercel.app](https://intelli-credit-web.vercel.app) ·
+API [intelli-credit-api.vercel.app/health](https://intelli-credit-api.vercel.app/health)
 
 </div>
 
@@ -23,6 +26,12 @@ documents, identify inconsistencies, understand financial risk and generate evid
 > transparent policy scorecard (not a calibrated probability of default), indicative rates are illustrative, and
 > reconciliation findings are *potential discrepancies* or *items requiring verification* — never findings of fraud.
 > All demo borrowers, documents and ML training data are **synthetic**.
+
+> [!NOTE]
+> **Deployment status (2026-12-02).** Both Vercel projects are deployed on the free Hobby plan. The API answers
+> `503 deployment_not_configured` until its Supabase database, storage and secrets are configured — see
+> [docs/DEPLOY_VERCEL.md](docs/DEPLOY_VERCEL.md). Once configured it is a portfolio deployment on free tiers, not a
+> production lending system; upload synthetic or redacted documents only.
 
 ## 📑 Table of contents
 
@@ -34,6 +43,7 @@ documents, identify inconsistencies, understand financial risk and generate evid
 - [Machine learning challenger](#-machine-learning-challenger)
 - [Screenshots](#-screenshots)
 - [Repository structure](#-repository-structure)
+- [Deploy on Vercel + Supabase (free)](#-deploy-on-vercel--supabase-free)
 - [Getting started](#-getting-started)
 - [Running tests](#-running-tests)
 - [Configuration](#-configuration)
@@ -158,7 +168,38 @@ flowchart LR
 | API | `backend/app/` | Auth, RBAC, tenant scoping, services that persist every engine output, jobs, audit |
 | AI engine | `backend/ai_engine/` | Parsing, OCR, extraction, reconciliation, ratios, scorecard, decision engine, RAG, providers, ML challenger |
 | Reporting | `backend/reporting/` | CAM PDF and DOCX renderers |
-| Database | `backend/migrations/` | Alembic: 35 tables, RLS policies, append-only triggers |
+| Database | `backend/migrations/` | Alembic: 35 application tables, RLS policies, append-only triggers; 0003 adds job leases and rate-limit buckets |
+
+The diagram shows the self-hosted topology (Celery workers and Redis). On Vercel the same code runs without Redis
+or workers: jobs are a PostgreSQL queue advanced in bounded steps, rate limits are PostgreSQL token buckets, and
+files live in a private Supabase Storage bucket — see the next section.
+
+## ☁️ Deploy on Vercel + Supabase (free)
+
+```mermaid
+flowchart LR
+    B([Browser]) -->|"pages + /api/* (same origin)"| W["Vercel: frontend/<br/>Next.js 15"]
+    W -->|"rewrite /api/*"| A["Vercel: backend/<br/>FastAPI function (300 s max)"]
+    B -->|"signed URL, one object"| S[("Supabase Storage<br/>private bucket")]
+    A -->|"pooler :6543, RLS-enforced role"| P[("Supabase Postgres<br/>pgvector")]
+    A --> S
+    C(["Vercel Cron (daily)"]) --> A
+```
+
+Two Vercel Hobby projects from this repository (root directories `frontend/` and `backend/`) and one Supabase Free
+project (PostgreSQL + pgvector + Storage). No Docker, Redis, Celery or paid services.
+
+| Concern | How it works on Vercel |
+|---|---|
+| Background processing | `processing_jobs` is a durable queue. The open assessment page calls `POST /assessments/{id}/jobs/run-next`, which atomically claims one job (280 s lease) and runs it **inside that request**; the page repeats until nothing is pending. Steps are idempotent; expired leases are re-claimed (max 3 attempts); a daily Vercel Cron finishes work abandoned by closed tabs. |
+| Rate limiting | Token buckets in PostgreSQL (`ic_rate_limit_take()`), atomic across function instances: per IP, per user, per organisation, stricter for login and for AI/processing endpoints; 429 + `Retry-After`. |
+| Uploads / downloads | Browser → short-lived signed upload URL → private bucket; the API verifies a signed ticket, re-reads and validates the file, then queues processing. Downloads are 307 redirects to 120 s signed URLs issued after the organisation check. Files never pass through a function (4.5 MB body limit). |
+| Scanned documents | No OCR engine fits the 500 MB Python bundle, so scanned pages are recognised **in the browser** (PDF.js + Tesseract.js) and sent back per page; digital PDF, DOCX, XLSX and CSV extraction stays server-side. |
+| ML challenger | Scored from the same `model.txt` by a pure-Python TreeSHAP evaluator (identical output to LightGBM; Vercel lacks `libgomp`). |
+| Database security | The API connects as `intellicredit_app` (no superuser, no BYPASSRLS) through Supabase's transaction pooler; the Supabase Data API roles get no privileges on the schema. |
+| Unconfigured deploy | Fails closed: every route except `/health` returns 503 and `/health` lists the missing settings. |
+
+**Step-by-step guide, environment variables and free-tier limits:** [docs/DEPLOY_VERCEL.md](docs/DEPLOY_VERCEL.md).
 
 ## 🔄 Application workflow
 
@@ -314,10 +355,40 @@ intelli/
 
 ### Prerequisites
 
-- Docker Engine with the Compose v2 plugin (`docker compose version`)
-- For local development without containers: Python 3.12 and Node.js 22
+- Python 3.12 and Node.js 22
+- PostgreSQL 16 with the `pgvector` extension: a local install (e.g. `postgresql-16` + `postgresql-16-pgvector`),
+  a user-space server (`pip install pgserver` bundles PostgreSQL 16 + pgvector), or a free Supabase project
+- Docker is **optional** (Option C)
 
-### Option A — Docker Compose (recommended)
+### Option A — Free online deployment (Vercel + Supabase)
+
+Follow [docs/DEPLOY_VERCEL.md](docs/DEPLOY_VERCEL.md).
+
+### Option B — Local development (no Docker)
+
+Point `.env` at your PostgreSQL server (owner URL in `MIGRATION_DATABASE_URL`, application role in `DATABASE_URL`):
+
+```bash
+cp .env.example .env
+```
+
+```bash
+cd backend && python3.12 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt && .venv/bin/alembic upgrade head && .venv/bin/python -m app.cli create-app-role && .venv/bin/python -m app.cli seed
+```
+
+```bash
+cd backend && .venv/bin/uvicorn app.main:app --port 8001
+```
+
+```bash
+cd frontend && npm install && npm run dev
+```
+
+Open http://localhost:3000 (API docs at http://localhost:8001/api/docs). Background processing uses an in-process
+thread pool and rate limits use PostgreSQL by default. To reproduce the Vercel behaviour locally, start the API with
+`JOB_BACKEND=serverless` (the browser drives the job queue) and `OCR_PROVIDER=none` (browser OCR).
+
+### Option C — Docker Compose (optional, self-hosted)
 
 ```bash
 cp .env.example .env
@@ -355,35 +426,7 @@ SECRET_KEY=... POSTGRES_PASSWORD=... APP_DB_PASSWORD=... PUBLIC_ORIGIN=https://c
   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
 ```
 
-### Option B — Local development
-
-```bash
-docker run -d --name intellicredit-dev-db -e POSTGRES_USER=intelli -e POSTGRES_PASSWORD=intelli_dev_pw \
-  -e POSTGRES_DB=intellicredit -p 127.0.0.1:5433:5432 pgvector/pgvector:pg16
-```
-
-```bash
-docker run -d --name intellicredit-dev-redis -p 127.0.0.1:6380:6379 redis:7-alpine
-```
-
-```bash
-cp .env.example .env
-```
-
-```bash
-cd backend && python3.12 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/alembic upgrade head && .venv/bin/python -m app.cli create-app-role && .venv/bin/python -m app.cli seed
-```
-
-```bash
-cd backend && .venv/bin/uvicorn app.main:app --port 8001
-```
-
-```bash
-cd frontend && npm install && npm run dev
-```
-
-Open http://localhost:3000 (API docs at http://localhost:8001/api/docs). Background processing uses an in-process
-thread pool by default; set `JOB_BACKEND=celery` and start a worker for the Redis-backed path:
+With Redis available, `JOB_BACKEND=celery` plus a worker runs jobs in the background instead:
 
 ```bash
 cd backend && .venv/bin/celery -A app.workers.celery_app worker --loglevel=INFO -Q intellicredit
@@ -399,6 +442,11 @@ The seed creates two organisations and pushes three **synthetic** borrower cases
 | `analyst@meridian.example` | analyst | Meridian Demo Bank (Synthetic) |
 | `reviewer@meridian.example` | reviewer | Meridian Demo Bank (Synthetic) |
 | `admin@northwind.example` | admin | Northwind Credit Union (Synthetic) — demonstrates tenant isolation |
+
+Visitors can also open the demo without any account: **Explore the synthetic demo** on the public welcome page
+starts a read-only `guest` session in *Meridian Demo Bank (Synthetic)* (every non-GET request is refused; audit logs
+and member lists are hidden). Anyone can register with or without an organisation name and gets a separate, empty
+workspace; demo records never appear in it.
 
 All demo users share one password: `DEMO_PASSWORD` if set when seeding, otherwise the development default
 `IntelliDemo2026!` (printed by the seed command). **Set your own `DEMO_PASSWORD` for any shared environment.**
@@ -419,6 +467,8 @@ The source documents are in `data/synthetic/<case>/` and can be uploaded through
 | `.venv/bin/python -m app.cli create-app-role` | Create/refresh the RLS-restricted app role |
 | `.venv/bin/python -m app.cli seed [--reset]` | Seed demo organisations, users and synthetic cases |
 | `.venv/bin/python -m app.cli recover-jobs` | Re-queue jobs orphaned by a crash |
+| `.venv/bin/python -m app.cli setup-storage` | Create/lock the private Supabase bucket and test upload, download, signed URL and delete |
+| `.venv/bin/python -m app.cli verify-deployment` | Check the API's database role (no RLS bypass), migrations, pgvector, Data API grants and storage |
 | `.venv/bin/python -m app.cli ml-generate-data` / `ml-train` | Build the synthetic ML dataset / train and version the challenger |
 | `.venv/bin/python scripts/check_providers.py [--live]` | Provider configuration; `--live` makes real (billed) calls |
 
@@ -429,7 +479,9 @@ cd backend && .venv/bin/python -m pytest -q
 ```
 
 Runs against a real PostgreSQL test database (created and migrated automatically from the development server on
-`:5433`; set `TEST_DATABASE_ADMIN_URL` to point elsewhere) and Redis on `:6380` for the distributed rate-limit tests.
+`:5433`; set `TEST_DATABASE_ADMIN_URL` to point elsewhere). The Redis rate-limit tests are skipped when no Redis is
+reachable on `:6380`; the PostgreSQL limiter, serverless queue, signed uploads, browser-OCR hand-off, guest and
+personal-workspace tests (`tests/test_serverless.py`) need only PostgreSQL.
 
 ```bash
 cd frontend && npm test
@@ -444,7 +496,8 @@ cd frontend && npx playwright install chromium && npm run test:e2e
 ```
 
 The browser tests build a production bundle on `:3100` and start the API on `:8001` against the seeded development
-database.
+database (start the API yourself first to choose its settings). `e2e/ocr.spec.ts` runs only when the API has no OCR
+engine (`OCR_PROVIDER=none`, as on Vercel) and needs network access for Tesseract.js.
 
 Smoke and security checks against a running stack:
 
@@ -514,6 +567,8 @@ outside production.
 - **Backup and restore** — `scripts/backup.sh` dumps the database and document storage with checksums;
   `scripts/restore.sh backups/<timestamp>` is non-destructive by default (restores into a scratch database, verifies
   counts, policies, triggers and revision, then drops it).
+- **Vercel + Supabase (free)** — [docs/DEPLOY_VERCEL.md](docs/DEPLOY_VERCEL.md). `GET /health/runtime` self-tests the
+  document and report stack inside the deployed function.
 - **Logs, rate limiting, troubleshooting** — [docs/OPERATIONS.md](docs/OPERATIONS.md).
 - **Google Cloud** — [deploy/gcp/README.md](deploy/gcp/README.md): Cloud Run (public web, internal API, worker),
   Cloud SQL on a private IP, Memorystore, a private bucket and Secret Manager. **Prepared and dry-run only — not
@@ -521,18 +576,20 @@ outside production.
 
 ## ✅ Verification status
 
-Results of the latest full run (2026-11-27), detailed in [docs/BUILD_STATUS.md](docs/BUILD_STATUS.md):
+Latest run (2026-12-02, Vercel/Supabase work; no Docker, no Redis available):
 
 | Check | Result |
 |---|---|
-| Backend test suite | 111 passed, 11 skipped (opt-in live provider tests) |
+| Backend test suite (local PostgreSQL 16 + pgvector) | 130 passed, 16 skipped (11 opt-in live-provider tests, 5 Redis-only tests — no Redis installed) |
 | Frontend unit/component tests | 19 passed |
-| Browser end-to-end tests (Playwright) | 7 passed |
+| Browser end-to-end tests (Playwright), API in serverless mode | 10 passed (incl. guest demo, personal workspace, browser OCR of a scanned PNG and PDF) |
 | Production frontend build / type check | Passed |
-| Docker Compose end-to-end workflow (`verify_stack.py`) | Pass |
-| Live security probes (`security_probe.py`) | 42 / 42 |
-| Migrations | At head, no model drift |
-| Live provider calls | Invalid-credential handling verified against all five real APIs; successful calls **not tested** (no API keys) |
+| Vercel deployment | Both projects deployed; `/health` and `/health/runtime` (PDF, DOCX, CSV, challenger) pass on Vercel; client IP is preserved through the frontend proxy |
+| Supabase | **Not yet connected** — needs your project, keys and secrets (docs/DEPLOY_VERCEL.md) |
+| Live provider calls | Not tested (no API keys) |
+
+The previous Docker-based verification (2026-11-27: `verify_stack.py`, 42/42 security probes) is in
+[docs/BUILD_STATUS.md](docs/BUILD_STATUS.md).
 
 ## ⚖️ Limitations and responsible AI
 
@@ -540,12 +597,15 @@ Results of the latest full run (2026-11-27), detailed in [docs/BUILD_STATUS.md](
   lending model**. It is excluded from decisions by design.
 - **AI provider keys required.** Claude, Voyage and the search providers need your own API keys; their successful
   live paths have not yet been exercised.
-- **Not deployed.** The Google Cloud package is prepared but has not been run against a real project.
+- **Free-tier deployment.** Vercel Hobby (300 s per request, daily cron) and Supabase Free (500 MB database, 1 GB
+  storage, pauses after a week without activity) — details in [docs/DEPLOY_VERCEL.md](docs/DEPLOY_VERCEL.md). Very
+  large scanned files may exceed one function invocation; browser OCR covers up to 40 scanned pages per document.
+- **Google Cloud** package is prepared but has not been run against a real project.
 - **Human review remains necessary.** Recommendations are decision support, not official approvals; every decision
   is made and justified by an authorised reviewer.
 - **Risk indicators are not confirmed fraud.** Findings are potential discrepancies or unusual patterns that need
   verification.
-- **Rate limiting during a Redis outage** falls back to per-process limits, so the effective limit multiplies by the
+- **Rate limiting during a store outage** (PostgreSQL or Redis) falls back to per-process limits, so the effective limit multiplies by the
   number of API instances.
 - **Historical duplicate statements.** Two synthetic test applications created before a concurrency fix contain
   duplicate statement rows; reads ignore them, and a safe clean-up procedure is documented in
@@ -555,7 +615,8 @@ Results of the latest full run (2026-11-27), detailed in [docs/BUILD_STATUS.md](
 
 - [ ] Validate the challenger on real, governed loan-repayment data with independent model-risk review
 - [ ] Exercise and monitor live LLM, embedding and search provider integrations
-- [ ] Deploy to Google Cloud and run `deploy/gcp/verify.sh` against the live environment
+- [x] Free deployment on Vercel + Supabase without Docker, Redis or workers
+- [ ] Connect the Supabase project and run the full live workflow on the deployed URLs
 - [ ] Shared fallback for rate limiting during Redis outages (e.g. gateway or edge limits)
 - [ ] Database unique constraint on statement periods after the legacy duplicate clean-up
 - [ ] Additional document types (e.g. CMA data, stock statements, ITR schedules)

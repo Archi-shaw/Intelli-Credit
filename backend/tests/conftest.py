@@ -31,6 +31,7 @@ os.environ.update({
     "MIGRATION_DATABASE_URL": f"{_base}/{TEST_DB}",
     "DATABASE_URL": f"postgresql+psycopg://{APP_ROLE}:{APP_PW}@{_host}/{TEST_DB}",
     "DB_APP_ROLE": APP_ROLE,
+    "STORAGE_BACKEND": "local",  # never touch a real bucket configured in a developer's .env
     "STORAGE_DIR": str(TMP / "storage"),
     "SYNTHETIC_DATA_DIR": str(TMP / "synthetic"),
     "ALLOW_REGISTRATION": "true",

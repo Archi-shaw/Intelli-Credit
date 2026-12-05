@@ -92,7 +92,8 @@ def document(d: UploadedDocument, *, metric_count: int | None = None, avg_confid
             "detected_unit": d.detected_unit, "detected_currency": d.detected_currency,
             "detected_periods": d.detected_periods, "is_synthetic": d.is_synthetic, "uploaded_by_id": d.uploaded_by_id,
             "processed_at": _iso(d.processed_at), "created_at": _iso(d.created_at),
-            "metric_count": metric_count, "average_confidence": avg_confidence}
+            "metric_count": metric_count, "average_confidence": avg_confidence,
+            "ocr_pending_pages": d.ocr_pending_pages or []}
 
 
 def metric(m: ExtractedFinancialMetric) -> dict:
@@ -244,5 +245,5 @@ def notification(n: Notification) -> dict:
 def job(j: ProcessingJob) -> dict:
     return {"id": j.id, "job_type": j.job_type, "status": j.status, "progress": j.progress, "message": j.message,
             "error": j.error, "attempts": j.attempts, "application_id": j.application_id, "document_id": j.document_id,
-            "result": j.result, "created_at": _iso(j.created_at), "started_at": _iso(j.started_at),
-            "finished_at": _iso(j.finished_at)}
+            "result": j.result, "stage": j.stage, "created_at": _iso(j.created_at), "started_at": _iso(j.started_at),
+            "finished_at": _iso(j.finished_at), "lease_expires_at": _iso(j.lease_expires_at)}

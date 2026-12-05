@@ -16,7 +16,7 @@ from ai_engine.extraction.classifier import classify
 from ai_engine.extraction.financial_extractor import extract_document
 from ai_engine.extraction.parsers import DocumentParseError, detect_kind, parse_document
 from ai_engine.extraction.tabular import parse_tables
-from ai_engine.ocr.engine import get_ocr_engine
+from ai_engine.ocr.engine import PendingPagesCollector, ProvidedTextEngine, get_ocr_engine
 from ai_engine.rag.chunker import chunk_pages
 from app.core import storage
 from app.core.config import settings
@@ -45,6 +45,10 @@ CONTENT_TYPES = {"pdf": "application/pdf", "docx": "application/vnd.openxmlforma
                  "image": "image/*"}
 
 
+EXTENSION_MIME = {"pdf": "application/pdf", "docx": CONTENT_TYPES["docx"], "xlsx": CONTENT_TYPES["xlsx"], "csv": "text/csv",
+                  "jpg": "image/jpeg", "jpeg": "image/jpeg", "png": "image/png"}
+
+
 def validate_upload(filename: str, data: bytes) -> str:
     if len(data) > settings.max_upload_bytes:
         raise ValidationFailed(f"File exceeds the {settings.MAX_UPLOAD_MB} MB upload limit.", code="file_too_large")
@@ -54,53 +58,110 @@ def validate_upload(filename: str, data: bytes) -> str:
         raise ValidationFailed(exc.message, code=exc.code) from exc
 
 
-def upload_document(db: Session, *, application: CreditApplication, filename: str, data: bytes, category: str | None,
-                    user_id: int, ip: str | None = None, is_synthetic: bool = False) -> tuple[UploadedDocument, ProcessingJob]:
-    safe_name = storage.sanitize_filename(filename)
-    kind = validate_upload(safe_name, data)
+CLIENT_OCR_MAX_PAGES = 40  # browser OCR runs at a few seconds per page; larger scans should be split
+
+
+def check_category(category: str | None) -> None:
     if category and category not in DOCUMENT_CATEGORIES and category != "auto":
         raise ValidationFailed(f"Unknown document category '{category}'.")
-    digest = storage.sha256_bytes(data)
+
+
+def storage_prefix(application: CreditApplication) -> str:
+    return f"org_{application.organization_id}/app_{application.id}"
+
+
+def upload_document(db: Session, *, application: CreditApplication, filename: str, data: bytes, category: str | None,
+                    user_id: int, ip: str | None = None, is_synthetic: bool = False) -> tuple[UploadedDocument, ProcessingJob]:
+    """Multipart upload through the API (local/Docker deployments, seeding, small files)."""
+    safe_name = storage.sanitize_filename(filename)
+    kind = validate_upload(safe_name, data)
+    check_category(category)
+    _reject_duplicate(db, application, storage.sha256_bytes(data))
+    ext = safe_name.rsplit(".", 1)[-1]
+    rel = storage.save_bytes(storage_prefix(application), data, ext, EXTENSION_MIME.get(ext.lower()))
+    try:
+        return register_document(db, application=application, filename=safe_name, data=data, stored_path=rel,
+                                 category=category, user_id=user_id, ip=ip, is_synthetic=is_synthetic, kind=kind)
+    except Exception:
+        storage.delete(rel)  # do not leave orphaned files behind
+        raise
+
+
+def _reject_duplicate(db: Session, application: CreditApplication, digest: str) -> None:
     dup = db.scalar(select(UploadedDocument.id).where(UploadedDocument.application_id == application.id,
                                                       UploadedDocument.sha256 == digest))
     if dup:
         raise ConflictError("This exact file has already been uploaded to this assessment.", code="duplicate_document",
                             details={"document_id": dup})
-    ext = safe_name.rsplit(".", 1)[-1]
-    rel = storage.save_bytes(f"org_{application.organization_id}/app_{application.id}", data, ext)
-    try:
-        doc = UploadedDocument(
-            organization_id=application.organization_id, application_id=application.id,
-            category=category if category and category != "auto" else "other",
-            suggested_category=None, original_filename=safe_name, stored_path=rel,
-            content_type=CONTENT_TYPES.get(kind), file_kind=kind, file_size=len(data), sha256=digest,
-            processing_status="queued", is_synthetic=is_synthetic or application.company.is_synthetic,
-            uploaded_by_id=user_id, warnings=[], detected_periods=[],
-        )
-        db.add(doc)
-        db.flush()
-        job = jobs.create_job(db, job_type="process_document", organization_id=application.organization_id,
-                              application_id=application.id, document_id=doc.id, created_by_id=user_id,
-                              params={"auto_classify": not category or category == "auto"})
-        if application.status in ("draft", "documents_pending"):
-            application.status = "processing"
-        audit.record(db, organization_id=application.organization_id, user_id=user_id, action="document.uploaded",
-                     summary=f"Uploaded {safe_name} ({kind}, {len(data):,} bytes)", entity_type="document",
-                     entity_id=doc.id, application_id=application.id, ip_address=ip,
-                     details={"sha256": digest, "category": doc.category})
-    except Exception:
-        storage.delete(rel)  # do not leave orphaned files behind
-        raise
+
+
+def register_document(db: Session, *, application: CreditApplication, filename: str, data: bytes, stored_path: str,
+                      category: str | None, user_id: int, ip: str | None = None, is_synthetic: bool = False,
+                      kind: str | None = None) -> tuple[UploadedDocument, ProcessingJob]:
+    """Record a file that is already in private storage and queue its processing job.
+
+    Used directly by the signed-upload flow (the browser uploaded to Supabase Storage); the caller has verified that
+    ``stored_path`` was issued for this organisation and application. Idempotent per stored path."""
+    safe_name = storage.sanitize_filename(filename)
+    kind = kind or validate_upload(safe_name, data)
+    check_category(category)
+    existing = db.scalar(select(UploadedDocument).where(UploadedDocument.application_id == application.id,
+                                                        UploadedDocument.stored_path == stored_path))
+    if existing is not None:  # a repeated confirmation of the same upload
+        job = db.scalar(select(ProcessingJob).where(ProcessingJob.document_id == existing.id)
+                        .order_by(ProcessingJob.id.desc()))
+        return existing, job
+    digest = storage.sha256_bytes(data)
+    _reject_duplicate(db, application, digest)
+    doc = UploadedDocument(
+        organization_id=application.organization_id, application_id=application.id,
+        category=category if category and category != "auto" else "other",
+        suggested_category=None, original_filename=safe_name, stored_path=stored_path,
+        content_type=CONTENT_TYPES.get(kind), file_kind=kind, file_size=len(data), sha256=digest,
+        processing_status="queued", is_synthetic=is_synthetic or application.company.is_synthetic,
+        uploaded_by_id=user_id, warnings=[], detected_periods=[],
+    )
+    db.add(doc)
+    db.flush()
+    job = jobs.create_job(db, job_type="process_document", organization_id=application.organization_id,
+                          application_id=application.id, document_id=doc.id, created_by_id=user_id,
+                          params={"auto_classify": not category or category == "auto"},
+                          idempotency_key=f"document:{doc.id}:upload", stage="extraction")
+    if application.status in ("draft", "documents_pending"):
+        application.status = "processing"
+    audit.record(db, organization_id=application.organization_id, user_id=user_id, action="document.uploaded",
+                 summary=f"Uploaded {safe_name} ({kind}, {len(data):,} bytes)", entity_type="document",
+                 entity_id=doc.id, application_id=application.id, ip_address=ip,
+                 details={"sha256": digest, "category": doc.category})
     return doc, job
 
 
-def reprocess(db: Session, doc: UploadedDocument, user_id: int) -> ProcessingJob:
+def reprocess(db: Session, doc: UploadedDocument, user_id: int, client_ocr: dict | None = None) -> ProcessingJob:
     doc.processing_status = "queued"
     doc.processing_progress = 0
     doc.error_message = None
+    params: dict = {"auto_classify": False}
+    if client_ocr:
+        params["client_ocr"] = client_ocr
     return jobs.create_job(db, job_type="process_document", organization_id=doc.organization_id,
                            application_id=doc.application_id, document_id=doc.id, created_by_id=user_id,
-                           params={"auto_classify": False})
+                           params=params, stage="ocr_extraction" if client_ocr else "extraction")
+
+
+def submit_client_ocr(db: Session, doc: UploadedDocument, pages: list[dict], user_id: int) -> ProcessingJob:
+    """Queue re-processing of a scanned document with page texts recognised in the browser."""
+    pending = set(doc.ocr_pending_pages or [])
+    if doc.processing_status != "awaiting_ocr" or not pending:
+        raise ConflictError("This document is not waiting for OCR results.", code="ocr_not_pending")
+    provided = {}
+    for p in pages:
+        n = int(p["page_number"])
+        if n not in pending:
+            raise ValidationFailed(f"Page {n} was not requested for OCR.")
+        provided[str(n)] = [str(p.get("text") or "")[:50_000], max(0.0, min(1.0, float(p.get("confidence") or 0.0)))]
+    if not provided:
+        raise ValidationFailed("No OCR pages were provided.")
+    return reprocess(db, doc, user_id, client_ocr=provided)
 
 
 def delete_document(db: Session, doc: UploadedDocument) -> None:
@@ -133,10 +194,21 @@ def process_document(db: Session, job: ProcessingJob) -> dict:
     _clear_outputs(db, doc.id)  # idempotency: a retry rebuilds everything for this document
 
     data = storage.read_bytes(doc.stored_path)
+    engine = get_ocr_engine(settings.OCR_PROVIDER, settings.OCR_LANG)
+    collector = None
+    client_ocr = job.params.get("client_ocr")
+    if client_ocr:
+        engine = ProvidedTextEngine({int(k): (v[0], v[1]) for k, v in client_ocr.items()})
+    elif engine is None and settings.CLIENT_OCR_ENABLED:
+        engine = collector = PendingPagesCollector()
     try:
-        parsed = parse_document(data, doc.file_kind, get_ocr_engine(settings.OCR_PROVIDER, settings.OCR_LANG))
+        parsed = parse_document(data, doc.file_kind, engine)
     except DocumentParseError as exc:
+        if collector is not None and collector.pages:
+            return _await_client_ocr(db, doc, job, collector.pages)
         raise jobs.PermanentJobError(exc.message) from exc
+    if collector is not None and collector.pages:
+        return _await_client_ocr(db, doc, job, collector.pages)
     doc.page_count = parsed.page_count
     doc.is_scanned = parsed.is_scanned
     doc.ocr_used = parsed.ocr_used
@@ -223,6 +295,7 @@ def process_document(db: Session, job: ProcessingJob) -> dict:
     doc.processing_status = "completed"
     doc.processed_at = utcnow()
     doc.error_message = None
+    doc.ocr_pending_pages = None
     _advance_application(db, doc.application_id)
     audit.record(db, organization_id=doc.organization_id, user_id=None, action="document.processed",
                  summary=f"Processed {doc.original_filename}: {len(result.metrics)} metrics, "
@@ -236,6 +309,24 @@ def process_document(db: Session, job: ProcessingJob) -> dict:
                      link=f"/assessments/{doc.application_id}?tab=documents")
     return {"metrics": len(result.metrics), "signals": len(result.signals), "bank_transactions": len(tables.bank_transactions),
             "gst_rows": len(tables.gst_rows), "pages": parsed.page_count, "category": doc.category}
+
+
+def _await_client_ocr(db: Session, doc: UploadedDocument, job: ProcessingJob, pages: list[int]) -> dict:
+    """No server OCR engine: hand the scanned pages to the browser instead of silently skipping them."""
+    pages = sorted(set(pages))
+    requested = pages[:CLIENT_OCR_MAX_PAGES]
+    warnings = []
+    if len(pages) > len(requested):
+        warnings.append(f"{len(pages)} scanned pages found; browser OCR covers the first {len(requested)}. "
+                        "Split the scan into smaller files to read the rest.")
+    doc.processing_status = "awaiting_ocr"
+    doc.extraction_status = "pending"
+    doc.ocr_pending_pages = requested
+    doc.is_scanned = True
+    doc.warnings = warnings
+    job.message = f"Waiting for browser OCR of {len(requested)} scanned page(s)"
+    job.progress = 100
+    return {"awaiting_ocr": requested}
 
 
 def on_failure(db: Session, job: ProcessingJob, error: str) -> None:
@@ -255,7 +346,7 @@ def _advance_application(db: Session, application_id: int) -> None:
     db.flush()
     pending = db.scalar(select(func.count(UploadedDocument.id)).where(
         UploadedDocument.application_id == application_id,
-        UploadedDocument.processing_status.in_(("queued", "processing"))))
+        UploadedDocument.processing_status.in_(("queued", "processing", "awaiting_ocr"))))
     app_ = db.get(CreditApplication, application_id)
     if app_ and not pending and app_.status in ("draft", "documents_pending", "processing"):
         app_.status = "under_analysis"

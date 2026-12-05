@@ -87,7 +87,10 @@ def integration_status() -> dict:
                        "status": "local" if emb == "local-hash" else ("configured" if emb == "sentence-transformers" or settings.EMBEDDING_API_KEY else "not_configured"),
                        "semantic": emb != "local-hash",
                        "note": "Local hashing embedder (no network)." if emb == "local-hash" else None},
-        "ocr": {"label": "OCR", **ocr_status(settings.OCR_PROVIDER)},
+        "ocr": {"label": "OCR", **ocr_status(settings.OCR_PROVIDER), "browser_ocr": settings.CLIENT_OCR_ENABLED,
+                "note": "No server OCR engine on this deployment: scanned pages are recognised in the browser "
+                        "(Tesseract.js)." if settings.CLIENT_OCR_ENABLED and ocr_status(settings.OCR_PROVIDER)["active_engine"] is None
+                else None},
         "jobs": {"label": "Background jobs", "backend": settings.JOB_BACKEND},
         "rate_limiter": {"label": "Rate limiter", "backend": settings.RATE_LIMIT_BACKEND, "enabled": settings.RATE_LIMIT_ENABLED,
                          "fail_mode": settings.RATE_LIMIT_FAIL_MODE},

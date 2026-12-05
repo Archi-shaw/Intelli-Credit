@@ -30,9 +30,9 @@ def _session_payload(user: User, org: Organization, role: str, token: str, expir
             "role": role, "access_token": token, "token_type": "bearer", "expires_at": expires.isoformat()}
 
 
-def _set_cookie(response: Response, token: str) -> None:
+def _set_cookie(response: Response, token: str, max_age: int | None = None) -> None:
     response.set_cookie(settings.COOKIE_NAME, token, httponly=True, secure=settings.COOKIE_SECURE, samesite="lax",
-                        max_age=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, path="/")
+                        max_age=max_age or settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60, path="/")
 
 
 def _slugify(name: str) -> str:
@@ -47,10 +47,14 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
     email = body.email.lower()
     if db.scalar(select(User.id).where(func.lower(User.email) == email)):
         raise ConflictError("An account with this e-mail already exists.", code="email_taken")
-    slug = _slugify(body.organization_name)
-    if db.scalar(select(Organization.id).where(Organization.slug == slug)):
-        slug = f"{slug}-{secrets.token_hex(3)}"
-    org = Organization(name=body.organization_name, slug=slug, is_demo=False)
+    personal = body.organization_name is None
+    # Every registration gets its own isolated tenant. Without an organisation name it is a personal workspace;
+    # registration never joins an existing organisation (that requires an invitation from its admin).
+    org_name = body.organization_name or f"{body.full_name.split()[0][:60]}'s workspace"
+    slug = _slugify(org_name if not personal else f"personal-{body.full_name}")
+    if personal or db.scalar(select(Organization.id).where(Organization.slug == slug)):
+        slug = f"{slug[:70]}-{secrets.token_hex(3)}"
+    org = Organization(name=org_name, slug=slug, is_demo=False)
     user = User(email=email, full_name=body.full_name, hashed_password=hash_password(body.password), last_login_at=utcnow())
     db.add_all([org, user])
     db.flush()
@@ -60,7 +64,8 @@ def register(body: RegisterIn, request: Request, response: Response, db: Session
                          config=get_default_policy(), change_note="Initial default policy", created_by_id=user.id))
     token, _jti, exp = create_access_token(user.id, org.id, "admin")
     audit.record(db, organization_id=org.id, user_id=user.id, action="auth.registered",
-                 summary=f"Organisation '{org.name}' registered by {email}", entity_type="organization", entity_id=org.id,
+                 summary=(f"Personal workspace created for {email}" if personal
+                          else f"Organisation '{org.name}' registered by {email}"), entity_type="organization", entity_id=org.id,
                  ip_address=client_ip(request))
     db.commit()
     _set_cookie(response, token)
@@ -94,6 +99,41 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     return _session_payload(user, org, membership.role, token, exp)
 
 
+GUEST_EMAIL = "guest@demo.intelli-credit.invalid"
+
+
+@router.post("/guest")
+def guest(response: Response, db: Session = Depends(get_db)):
+    """Read-only session in the synthetic demo organisation, without registration.
+
+    The guest role can read the demo's fictitious borrowers, documents, analyses and CAMs; every non-GET request is
+    rejected (see ``get_current_user``), and audit logs and member lists stay hidden. No IP address is recorded."""
+    if not (settings.DEMO_MODE and settings.GUEST_DEMO_ENABLED):
+        raise ForbiddenError("The guest demo is not enabled on this deployment.", code="guest_disabled")
+    from app.seed.demo import DEMO_ORG
+
+    org = db.scalar(select(Organization).where(Organization.slug == DEMO_ORG["slug"], Organization.is_demo.is_(True)))
+    if org is None:
+        raise ForbiddenError("The synthetic demo has not been seeded on this deployment.", code="guest_unavailable")
+    user = db.scalar(select(User).where(func.lower(User.email) == GUEST_EMAIL))
+    if user is None:
+        # Unusable password: the guest account can only be entered through this endpoint.
+        user = User(email=GUEST_EMAIL, full_name="Guest (demo)", title="Guest",
+                    hashed_password=hash_password(secrets.token_urlsafe(32)))
+        db.add(user)
+        db.flush()
+    membership = db.scalar(select(Membership).where(Membership.user_id == user.id, Membership.organization_id == org.id))
+    if membership is None:
+        db.add(Membership(user_id=user.id, organization_id=org.id, role="guest", is_default=True))
+    elif membership.role != "guest":
+        raise ForbiddenError("The guest account is misconfigured.", code="guest_unavailable")
+    apply_tenant(db, org.id)
+    token, _jti, exp = create_access_token(user.id, org.id, "guest", minutes=settings.GUEST_SESSION_MINUTES)
+    db.commit()
+    _set_cookie(response, token, max_age=settings.GUEST_SESSION_MINUTES * 60)
+    return _session_payload(user, org, "guest", token, exp)
+
+
 @router.post("/logout")
 def logout(request: Request, response: Response, current: CurrentUser = Depends(get_current_user),
            db: Session = Depends(get_db)):
@@ -125,4 +165,5 @@ PERMISSIONS = {
     "analyst": ["borrowers:write", "assessments:write", "documents:write", "documents:delete", "analysis:run",
                 "comments:write", "audit:read"],
     "reviewer": ["review:decide", "comments:write", "audit:read"],
+    "guest": [],  # read-only synthetic demo
 }

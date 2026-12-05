@@ -1,0 +1,22 @@
+# Everything for local development, tests, Docker and the Celery worker:
+#   uv pip install -r requirements-dev.txt     (or: pip install -r requirements-dev.txt)
+-r requirements.txt
+
+# --- Local server ---
+uvicorn[standard]==0.34.2
+
+# --- Background jobs (Docker/VM deployments only; Vercel uses the PostgreSQL job queue) ---
+celery==5.5.2
+redis==5.2.1
+
+# --- Server-side OCR (too large for the Vercel bundle; Vercel uses browser OCR instead) ---
+pytesseract==0.3.13
+rapidocr-onnxruntime==1.4.4
+
+# --- ML training / evaluation (python -m app.cli ml-train); native LightGBM is also used for scoring when present ---
+lightgbm==4.7.0
+scikit-learn==1.6.1
+matplotlib==3.10.1
+
+# --- Testing ---
+pytest==8.3.5

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Request
-from fastapi.responses import Response
+from fastapi.responses import RedirectResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -46,16 +46,25 @@ def _download(report_id: int, kind: str, request: Request, current: CurrentUser,
     path = r.pdf_path if kind == "pdf" else r.docx_path
     if r.status != "completed" or not path:
         raise NotFoundError("This report file is not available yet.")
-    data = storage.read_bytes(path)
     a = get_application_for_org(db, r.application_id, current)
+    name = f"CAM_{a.reference}_v{r.version}.{kind}"
+    disp = "inline" if inline and kind == "pdf" else "attachment"
+    if storage.supports_signed_urls():
+        # Private bucket: the organisation check above authorises one short-lived signed URL for this report.
+        url = storage.signed_download_url(path, None if disp == "inline" else name)
+        audit.record(db, organization_id=current.org_id, user_id=current.id, action="cam.downloaded",
+                     summary=f"Downloaded CAM v{r.version} ({kind.upper()})", entity_type="cam_report", entity_id=r.id,
+                     application_id=r.application_id, ip_address=client_ip(request))
+        db.commit()
+        return RedirectResponse(url, status_code=307, headers={"cache-control": "private, no-store",
+                                                                "referrer-policy": "no-referrer"})
+    data = storage.read_bytes(path)
     audit.record(db, organization_id=current.org_id, user_id=current.id, action="cam.downloaded",
                  summary=f"Downloaded CAM v{r.version} ({kind.upper()})", entity_type="cam_report", entity_id=r.id,
                  application_id=r.application_id, ip_address=client_ip(request))
     db.commit()
     media = "application/pdf" if kind == "pdf" else \
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-    name = f"CAM_{a.reference}_v{r.version}.{kind}"
-    disp = "inline" if inline and kind == "pdf" else "attachment"
     return Response(content=data, media_type=media, headers={"content-disposition": f'{disp}; filename="{name}"',
                                                              "cache-control": "private, no-store"})
 

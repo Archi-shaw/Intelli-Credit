@@ -3,6 +3,11 @@
 * ``tesseract`` – uses the Tesseract binary through pytesseract when it is installed (Docker image).
 * ``rapidocr``  – pure-pip ONNX OCR engine bundled with its models; used when Tesseract is absent.
 * ``none``      – OCR disabled; scanned pages are reported as unreadable instead of silently skipped.
+
+Serverless deployments (Vercel) cannot ship an OCR engine inside the 500 MB Python bundle. There, scanned pages are
+recognised in the user's browser (PDF.js + Tesseract.js): ``PendingPagesCollector`` records which pages need OCR on
+the first pass, and ``ProvidedTextEngine`` feeds the browser's per-page results back into the same pipeline, so the
+recovered text stays linked to its document and page number.
 """
 from __future__ import annotations
 
@@ -25,9 +30,38 @@ class OCRResult:
 
 class OCREngine:
     name = "base"
+    needs_image = True  # False: the engine does not look at pixels (skip rendering the page)
 
-    def image_to_text(self, image_bytes: bytes) -> OCRResult:  # pragma: no cover - interface
+    def image_to_text(self, image_bytes: bytes, page_number: int | None = None) -> OCRResult:  # pragma: no cover
         raise NotImplementedError
+
+
+class ProvidedTextEngine(OCREngine):
+    """Returns OCR text recognised elsewhere (the browser) for each page number."""
+
+    name = "browser-tesseract"
+    needs_image = False
+
+    def __init__(self, pages: dict[int, tuple[str, float]]):
+        self.pages = pages
+
+    def image_to_text(self, image_bytes: bytes, page_number: int | None = None) -> OCRResult:
+        text, conf = self.pages.get(int(page_number or 1), ("", 0.0))
+        return OCRResult(text=text or "", confidence=float(conf or 0.0), engine=self.name)
+
+
+class PendingPagesCollector(OCREngine):
+    """First pass without any OCR engine: remember which pages are scanned so the browser can OCR them."""
+
+    name = "pending"
+    needs_image = False
+
+    def __init__(self):
+        self.pages: list[int] = []
+
+    def image_to_text(self, image_bytes: bytes, page_number: int | None = None) -> OCRResult:
+        self.pages.append(int(page_number or 1))
+        return OCRResult(text="", confidence=0.0, engine=self.name)
 
 
 class TesseractEngine(OCREngine):
@@ -42,7 +76,7 @@ class TesseractEngine(OCREngine):
     def available() -> bool:
         return shutil.which("tesseract") is not None
 
-    def image_to_text(self, image_bytes: bytes) -> OCRResult:
+    def image_to_text(self, image_bytes: bytes, page_number: int | None = None) -> OCRResult:
         import pytesseract
         from PIL import Image
 
@@ -83,7 +117,7 @@ class RapidOCREngine(OCREngine):
         except Exception:  # pragma: no cover - import failure path
             return False
 
-    def image_to_text(self, image_bytes: bytes) -> OCRResult:
+    def image_to_text(self, image_bytes: bytes, page_number: int | None = None) -> OCRResult:
         import numpy as np
         from PIL import Image
 

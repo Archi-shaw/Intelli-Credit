@@ -2,7 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { Eye, EyeOff } from "lucide-react";
+import { Eye, EyeOff, PlayCircle } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
@@ -38,6 +38,21 @@ function LoginForm() {
     }
   };
 
+  const [demo, setDemo] = useState(false);
+  const exploreDemo = async () => {
+    setError(null);
+    setDemo(true);
+    try {
+      await api.post("/auth/guest");
+      qc.clear();
+      router.replace("/");
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setDemo(false);
+    }
+  };
+
   return (
     <div className="w-full max-w-sm space-y-6">
       <div>
@@ -59,7 +74,12 @@ function LoginForm() {
         </Field>
         <Button type="submit" className="w-full" loading={isSubmitting}>Sign in</Button>
       </form>
-      <p className="text-center text-sm text-muted-foreground">New organisation? <Link href="/register" className="font-medium text-primary hover:underline">Create an account</Link></p>
+      <div className="space-y-2 rounded-lg border bg-muted/30 p-4">
+        <p className="text-sm font-medium">Just looking?</p>
+        <p className="text-xs text-muted-foreground">Explore a read-only demo with fictitious, synthetic borrowers. No registration needed.</p>
+        <Button type="button" variant="outline" className="w-full" onClick={exploreDemo} loading={demo}><PlayCircle />Explore the synthetic demo</Button>
+      </div>
+      <p className="text-center text-sm text-muted-foreground">New here? <Link href="/register" className="font-medium text-primary hover:underline">Create a free account</Link> · <Link href="/welcome" className="hover:underline">About</Link></p>
     </div>
   );
 }

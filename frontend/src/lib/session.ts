@@ -24,7 +24,8 @@ export function useSessionGuard() {
     const onUnauthorized = () => {
       qc.clear();
       const next = typeof window !== "undefined" ? window.location.pathname + window.location.search : "/";
-      router.replace(`/login?next=${encodeURIComponent(next)}`);
+      // Visitors without a session who open the site root see the public welcome page, not a sign-in form.
+      router.replace(next === "/" ? "/welcome" : `/login?next=${encodeURIComponent(next)}`);
     };
     window.addEventListener("ic:unauthorized", onUnauthorized);
     return () => window.removeEventListener("ic:unauthorized", onUnauthorized);

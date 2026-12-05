@@ -1,5 +1,25 @@
 # Intelli-Credit — build status
 
+## 2026-12-02 — Vercel Hobby + Supabase Free deployment phase
+
+No Docker, Redis or Celery was used. Local verification ran against a user-space PostgreSQL 16.2 + pgvector server.
+
+| Check | Result |
+|---|---|
+| Backend `pytest -q` | **130 passed, 16 skipped** (11 opt-in live provider tests; 5 Redis tests — no Redis installed). Baseline before the change: 106 passed, 16 skipped. |
+| New backend tests | `test_serverless.py` (21): job queue claim/lease/retry/idempotency, concurrent claims run once, org-scoped job execution, signed upload flow + ticket forgery/cross-org rejection + invalid-file cleanup, signed CAM/document downloads, browser-OCR hand-off for scanned PNG/PDF, personal workspace, read-only guest, cron secret, PostgreSQL token buckets (atomic under 12-thread concurrency, all-or-nothing), login lockout in PostgreSQL, limits shared across **two real API processes**, fail-closed unconfigured Vercel deploy. `test_challenger_textmodel.py` (3): pure-Python evaluator identical to LightGBM (raw scores and TreeSHAP). |
+| Frontend `npm test` / typecheck / production build | 19 passed / clean / passed |
+| Playwright `npm run test:e2e` with the API in serverless mode (`JOB_BACKEND=serverless`, `RATE_LIMIT_BACKEND=postgres`, `OCR_PROVIDER=none`) | **10 passed**, including the full workflow driven by the browser job coordinator, guest demo, personal workspace, and Tesseract.js/PDF.js OCR of a scanned PNG and PDF |
+| Vercel backend `intelli-credit-api` | Deployed (Hobby). `/health` 200 (cold ≈ 5 s, warm ≈ 0.4 s); `/health/runtime` ok on Vercel (PDF extraction, DOCX, CSV/XLSX, challenger via the pure-Python evaluator); every other route 503 `deployment_not_configured` until secrets are set. Function 95 MB (dependencies 227 MB before Vercel's optimisation). |
+| Vercel frontend `intelli-credit-web` | Deployed (Hobby). `/`, `/welcome`, `/login` 200; `/api/*` proxied to the backend; client IP preserved through the proxy. |
+| Supabase | **Not connected — requires the owner's Supabase project and keys** (docs/DEPLOY_VERCEL.md). Not verified live: Supavisor connection with the app role, migrations on Supabase, real Storage signed URLs, pgvector on Supabase, the full workflow on the public URL. |
+
+Defects found on the real Vercel runtime and fixed: the CAM PDF renderer imported matplotlib only for its fonts
+(fonts now bundled); LightGBM could not load (`libgomp.so.1` missing; pure-Python evaluator added). Also fixed: the app
+shell spun forever on any non-401 session error.
+
+---
+
 _Last updated: 2026-11-27 (production-readiness phase)._ The application runs end to end — FastAPI backend, Next.js
 frontend, PostgreSQL (pgvector + row-level security), Celery/Redis background processing, CAM generation — and is
 verified under Docker Compose. Everything below states what was actually executed; items that are **not** verified

@@ -18,3 +18,7 @@ frontend/tsconfig.tsbuildinfo
 
 # local backups (database dumps, storage, working-tree snapshots)
 backups/
+
+# Vercel CLI project links and pulled env files
+.vercel/
+.env*.local

@@ -60,7 +60,17 @@ class RegisterIn(Strict):
     email: EmailStr
     full_name: str = Field(min_length=2, max_length=200)
     password: str
-    organization_name: str = Field(min_length=2, max_length=200)
+    # Optional: individuals register without an organisation and receive a personal workspace.
+    organization_name: str | None = Field(default=None, max_length=200)
+
+    @field_validator("organization_name")
+    @classmethod
+    def _org(cls, v: str | None) -> str | None:
+        if v is None or not v.strip():
+            return None
+        if len(v.strip()) < 2:
+            raise ValueError("Organisation name must be at least 2 characters.")
+        return v.strip()
 
     @field_validator("password")
     @classmethod

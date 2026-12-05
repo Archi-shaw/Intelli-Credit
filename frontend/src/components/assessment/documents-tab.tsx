@@ -1,15 +1,16 @@
 "use client";
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Eye, FileText, Play, RefreshCw, Trash2, UploadCloud } from "lucide-react";
-import { useRef, useState } from "react";
+import { Eye, FileText, Play, RefreshCw, ScanText, Trash2, UploadCloud } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 
 import { SeverityBadge, StatusBadge } from "@/components/status";
 import { Dialog } from "@/components/ui/overlay";
 import { Badge, Button, Callout, Card, CardHeader, EmptyState, ErrorState, LoadingBlock, Progress, Select, Table, Td, Th } from "@/components/ui/primitives";
-import { api, errorMessage, fileUrl } from "@/lib/api";
+import { announceJobs, api, errorMessage, fileUrl, uploadDocument } from "@/lib/api";
 import { bytes, date, DOC_CATEGORIES, inr, label } from "@/lib/format";
+import { recogniseDocument, submitOcr } from "@/lib/ocr";
 import { useCan } from "@/lib/session";
 import type { Doc, Metric } from "@/lib/types";
 
@@ -33,11 +34,8 @@ function UploadPanel({ appId, closed }: { appId: number; closed: boolean }) {
   const send = async (files: FileList | File[]) => {
     for (const f of Array.from(files)) {
       setBusy((b) => [...b, f.name]);
-      const form = new FormData();
-      form.append("file", f);
-      form.append("category", category);
       try {
-        await api.upload(`/assessments/${appId}/documents`, form);
+        await uploadDocument(appId, f, category);
         toast.success(`${f.name} uploaded — processing started`);
       } catch (e) {
         toast.error(`${f.name}: ${errorMessage(e)}`);
@@ -52,7 +50,7 @@ function UploadPanel({ appId, closed }: { appId: number; closed: boolean }) {
   if (closed) return <Callout>This assessment is closed. Documents can no longer be added.</Callout>;
   return (
     <Card>
-      <CardHeader title="Upload financial documents" description="PDF, DOCX, XLSX, CSV, JPG or PNG up to 25 MB. File contents are verified against the extension; scanned pages are OCR'd." />
+      <CardHeader title="Upload financial documents" description="PDF, DOCX, XLSX, CSV, JPG or PNG up to 25 MB, stored privately. File contents are verified against the extension; scanned pages are OCR'd. Use synthetic or redacted documents on this demo deployment." />
       <div className="space-y-3 p-5">
         <div className="flex flex-wrap items-center gap-3">
           <label htmlFor="doc-category" className="text-sm font-medium">Document type</label>
@@ -135,6 +133,48 @@ function DocumentDetail({ doc, onClose }: { doc: Doc; onClose: () => void }) {
   );
 }
 
+/** Scanned pages the server could not read (no OCR engine in the serverless bundle) are recognised in the browser. */
+function BrowserOcr({ appId, docs }: { appId: number; docs: Doc[] }) {
+  const qc = useQueryClient();
+  const [state, setState] = useState<{ id: number; message: string } | null>(null);
+  const [failed, setFailed] = useState<Record<number, string>>({});
+  const next = docs.find((d) => d.processing_status === "awaiting_ocr" && !failed[d.id]);
+
+  const run = async (d: Doc) => {
+    setState({ id: d.id, message: "Starting…" });
+    try {
+      const pages = await recogniseDocument(d.id, d.file_kind, d.ocr_pending_pages ?? [1], (message) => setState({ id: d.id, message }));
+      setState({ id: d.id, message: "Sending recognised text…" });
+      await submitOcr(d.id, pages);
+      announceJobs();
+      toast.success(`${d.original_filename}: scanned pages read — extraction restarted`);
+    } catch (e) {
+      setFailed((f) => ({ ...f, [d.id]: errorMessage(e) }));
+    } finally {
+      setState(null);
+      qc.invalidateQueries({ queryKey: ["docs", appId] });
+    }
+  };
+
+  useEffect(() => {
+    if (next && !state) void run(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [next?.id, state]);
+
+  const failedDocs = docs.filter((d) => d.processing_status === "awaiting_ocr" && failed[d.id]);
+  if (!state && failedDocs.length === 0) return null;
+  return (
+    <Callout tone={failedDocs.length && !state ? "warning" : "info"} title="Reading scanned pages in your browser">
+      {state && <p className="flex items-center gap-2"><ScanText className="size-4" />{docs.find((d) => d.id === state.id)?.original_filename}: {state.message}</p>}
+      {failedDocs.map((d) => (
+        <p key={d.id} className="mt-1">{d.original_filename}: {failed[d.id]}{" "}
+          <button className="font-medium underline" onClick={() => { setFailed(({ [d.id]: _, ...rest }) => rest); }}>Retry</button></p>
+      ))}
+      <p className="mt-1 text-xs text-muted-foreground">Text recognition (Tesseract.js) runs on this device; recognised text is linked to its page number.</p>
+    </Callout>
+  );
+}
+
 export function DocumentsTab({ appId, closed }: { appId: number; closed: boolean }) {
   const qc = useQueryClient();
   const docs = useDocuments(appId);
@@ -142,10 +182,10 @@ export function DocumentsTab({ appId, closed }: { appId: number; closed: boolean
   const [detail, setDetail] = useState<Doc | null>(null);
   const start = useMutation({
     mutationFn: () => api.post<{ queued_jobs: number[] }>(`/assessments/${appId}/start`),
-    onSuccess: (r) => { toast.success(r.queued_jobs.length ? `${r.queued_jobs.length} document(s) queued for processing` : "All documents already processed or in progress"); qc.invalidateQueries({ queryKey: ["docs", appId] }); qc.invalidateQueries({ queryKey: ["assessment", appId] }); },
+    onSuccess: (r) => { announceJobs(); toast.success(r.queued_jobs.length ? `${r.queued_jobs.length} document(s) queued for processing` : "All documents already processed or in progress"); qc.invalidateQueries({ queryKey: ["docs", appId] }); qc.invalidateQueries({ queryKey: ["assessment", appId] }); },
     onError: (e) => toast.error(errorMessage(e)),
   });
-  const reprocess = useMutation({ mutationFn: (id: number) => api.post(`/documents/${id}/reprocess`), onSuccess: () => qc.invalidateQueries({ queryKey: ["docs", appId] }), onError: (e) => toast.error(errorMessage(e)) });
+  const reprocess = useMutation({ mutationFn: (id: number) => api.post(`/documents/${id}/reprocess`), onSuccess: () => { announceJobs(); qc.invalidateQueries({ queryKey: ["docs", appId] }); }, onError: (e) => toast.error(errorMessage(e)) });
   const remove = useMutation({
     mutationFn: (id: number) => api.delete(`/documents/${id}`),
     onSuccess: () => { toast.success("Document deleted"); qc.invalidateQueries({ queryKey: ["docs", appId] }); qc.invalidateQueries({ queryKey: ["financials", appId] }); },
@@ -157,6 +197,7 @@ export function DocumentsTab({ appId, closed }: { appId: number; closed: boolean
   return (
     <div className="space-y-6">
       {canWrite && <UploadPanel appId={appId} closed={closed} />}
+      {canWrite && !closed && <BrowserOcr appId={appId} docs={items} />}
       <Card>
         <CardHeader title={`Documents (${items.length})`} description={pending ? `${pending} document(s) processing in the background…` : "Processing runs asynchronously; this list refreshes automatically."}
           action={canWrite && items.length > 0 && !closed && <Button size="sm" variant="outline" onClick={() => start.mutate()} loading={start.isPending}><Play />Start / resume processing</Button>} />
@@ -174,6 +215,7 @@ export function DocumentsTab({ appId, closed }: { appId: number; closed: boolean
                   <Td className="whitespace-nowrap text-muted-foreground">{date(d.created_at, true)}</Td>
                   <Td className="min-w-[150px]">
                     {["queued", "processing"].includes(d.processing_status) ? <div className="space-y-1"><StatusBadge status={d.processing_status} /><Progress value={d.processing_progress} /></div>
+                      : d.processing_status === "awaiting_ocr" ? <div className="space-y-1"><StatusBadge status="awaiting_ocr" /><p className="text-xs text-muted-foreground">{d.ocr_pending_pages?.length ?? 0} scanned page(s)</p></div>
                       : <div className="space-y-1"><StatusBadge status={d.processing_status === "completed" ? d.extraction_status : d.processing_status} />
                         {d.error_message && <p className="max-w-[220px] text-xs text-red-700">{d.error_message}</p>}
                         {d.warnings.length > 0 && <p className="text-xs text-amber-700">{d.warnings.length} warning(s)</p>}</div>}

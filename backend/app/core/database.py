@@ -80,7 +80,20 @@ def _make_engine(url: str):
 
             kwargs["poolclass"] = StaticPool
     else:
-        kwargs.update(pool_size=10, max_overflow=20)
+        if settings.DB_POOL_SIZE <= 0:
+            from sqlalchemy.pool import NullPool
+
+            kwargs["poolclass"] = NullPool
+        else:
+            # Serverless (Vercel Fluid compute): one small pool per function instance, recycled before the pooler's
+            # idle timeout; Supabase's Supavisor multiplexes all instances onto a few PostgreSQL backends.
+            kwargs.update(pool_size=settings.DB_POOL_SIZE, max_overflow=settings.DB_MAX_OVERFLOW,
+                          pool_recycle=settings.DB_POOL_RECYCLE_SECONDS, pool_timeout=10)
+        connect_args = {"connect_timeout": 10, "application_name": "intellicredit"}
+        if not settings.prepared_statements:
+            # Transaction-mode poolers hand each transaction to any backend: named prepared statements would break.
+            connect_args["prepare_threshold"] = None
+        kwargs["connect_args"] = connect_args
     eng = create_engine(url, **kwargs)
     if url.startswith("sqlite"):
 

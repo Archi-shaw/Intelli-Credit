@@ -6,7 +6,7 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 
-import { Badge, LoadingBlock } from "@/components/ui/primitives";
+import { Badge, ErrorState, LoadingBlock } from "@/components/ui/primitives";
 import { api } from "@/lib/api";
 import { date, label } from "@/lib/format";
 import { useLogout, useMe, useSessionGuard } from "@/lib/session";
@@ -67,9 +67,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const logout = useLogout();
 
   useEffect(() => {
-    if (error && error.status === 401) router.replace(`/login?next=${encodeURIComponent(pathname)}`);
+    if (error && error.status === 401) router.replace(pathname === "/" ? "/welcome" : `/login?next=${encodeURIComponent(pathname)}`);
   }, [error, router, pathname]);
 
+  if (error && error.status !== 401) {
+    // Server unreachable or not configured (e.g. a fresh deployment): explain instead of spinning forever.
+    return (
+      <div className="mx-auto flex min-h-screen max-w-lg flex-col justify-center gap-4 p-6">
+        <ErrorState error={error} onRetry={() => window.location.reload()} />
+        <p className="text-center text-sm text-muted-foreground"><Link href="/welcome" className="font-medium text-primary hover:underline">Go to the public welcome page</Link></p>
+      </div>
+    );
+  }
   if (isLoading || !me) return <div className="min-h-screen"><LoadingBlock label="Checking your session…" /></div>;
 
   const active = (href: string) => (href === "/" ? pathname === "/" : pathname === href || (pathname.startsWith(href + "/") && !(href === "/assessments" && pathname === "/assessments/new")));
@@ -97,6 +106,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <div className="flex items-center gap-2 text-sm">
             <span className="font-medium">{me.organization.name}</span>
             {me.organization.is_demo && <Badge tone="warning">Demo · synthetic data</Badge>}
+            {me.role === "guest" && <Badge tone="info">Read-only guest · <Link href="/register" className="underline">create your own workspace</Link></Badge>}
           </div>
           <div className="flex items-center gap-3">
             <Notifications />

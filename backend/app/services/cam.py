@@ -206,7 +206,8 @@ def request_cam(db: Session, app_: CreditApplication, user_id: int) -> tuple[CAM
     db.add(report)
     db.flush()
     job = jobs.create_job(db, job_type="generate_cam", organization_id=app_.organization_id, application_id=app_.id,
-                          params={"report_id": report.id}, created_by_id=user_id)
+                          params={"report_id": report.id}, created_by_id=user_id,
+                          idempotency_key=f"cam:{report.id}", stage="cam_generation")
     audit.record(db, organization_id=app_.organization_id, user_id=user_id, action="cam.requested",
                  summary=f"CAM v{version} generation requested", entity_type="cam_report", entity_id=report.id,
                  application_id=app_.id)
@@ -226,8 +227,9 @@ def generate_cam(db: Session, job: ProcessingJob) -> dict:
     sub = f"org_{app_.organization_id}/app_{app_.id}/cam"
     storage.delete(report.pdf_path)
     storage.delete(report.docx_path)
-    report.pdf_path = storage.save_bytes(sub, render_pdf(content), "pdf")
-    report.docx_path = storage.save_bytes(sub, render_docx(content), "docx")
+    report.pdf_path = storage.save_bytes(sub, render_pdf(content), "pdf", "application/pdf")
+    report.docx_path = storage.save_bytes(sub, render_docx(content), "docx",
+                                          "application/vnd.openxmlformats-officedocument.wordprocessingml.document")
     report.content = content
     report.status = "completed"
     report.error = None

@@ -1,4 +1,4 @@
-"""Distributed rate limiting (Redis token buckets) with a documented in-process fallback.
+"""Distributed rate limiting (Redis or PostgreSQL token buckets) with a documented in-process fallback.
 
 Every API request is checked against the buckets that apply to it:
 
@@ -14,10 +14,15 @@ Atomicity: one Lua script refills and checks *all* buckets of a request and cons
 bucket has a token (all-or-nothing), using Redis server time, so concurrent requests on any number of API
 instances can never over-admit and instances need no clock agreement.
 
+``RATE_LIMIT_BACKEND=postgres`` (Vercel/Supabase, no Redis) evaluates the same all-or-nothing token buckets in one
+call to the ``ic_rate_limit_take`` SQL function (migration 0003): rows are locked in sorted key order and the database
+clock is used, so the limits hold across any number of serverless function instances. Cost: one short statement per
+rate-limited request in its own short transaction (health checks and CORS preflights are exempt).
+
 Client identity comes from the session JWT (signature-verified, no database round-trip) and the client IP from
 ``app.core.netutil.client_ip`` (``X-Forwarded-For`` honoured only from ``TRUSTED_PROXIES``).
 
-Redis failure behaviour (``RATE_LIMIT_FAIL_MODE``): ``local`` (default) keeps enforcing the same limits per
+Store failure behaviour (``RATE_LIMIT_FAIL_MODE``, Redis or PostgreSQL): ``local`` (default) keeps enforcing the same limits per
 process; ``open`` allows the request; ``closed`` rejects with 503. A short circuit breaker avoids paying a
 connection timeout on every request during an outage.
 """
@@ -163,6 +168,68 @@ class RedisBackend:
         await self._client.aclose()
 
 
+# ------------------------------------------------------------------------------------------- postgres backend
+
+class PostgresBackend:
+    """Token buckets in the ``rate_limit_buckets`` table, evaluated atomically by ``ic_rate_limit_take``."""
+
+    def __init__(self, timeout_ms: int = 1500):
+        self.timeout_ms = timeout_ms
+        self._engine = None
+        self._lock = threading.Lock()
+
+    def engine(self):
+        with self._lock:
+            if self._engine is None:
+                from app.core.database import engine as app_engine
+
+                # Limiter statements run in their own short transaction, never inside a request's transaction.
+                self._engine = app_engine
+            return self._engine
+
+    def take_sync(self, keys: list[str], caps: list[float], rates: list[float], cost: float) -> tuple:
+        from sqlalchemy import text
+
+        with self.engine().begin() as conn:
+            # SET LOCAL is transaction-scoped, so it is safe behind a transaction-mode pooler.
+            conn.exec_driver_sql(f"SET LOCAL statement_timeout = {int(self.timeout_ms)}")
+            row = conn.execute(text("SELECT * FROM ic_rate_limit_take(CAST(:k AS text[]), CAST(:c AS float8[]), "
+                                    "CAST(:r AS float8[]), CAST(:cost AS float8))"),
+                               {"k": keys, "c": caps, "r": rates, "cost": cost}).one()
+        return tuple(row)
+
+    def check_sync(self, buckets: list[Bucket], cost: int = 1) -> Decision:
+        order = sorted(range(len(buckets)), key=lambda i: buckets[i].key)  # lock order => no deadlocks
+        ordered = [buckets[i] for i in order]
+        allowed, retry_ms, deny_idx, remaining, min_idx = self.take_sync(
+            [b.key for b in ordered], [float(b.limit.capacity) for b in ordered],
+            [b.limit.per_ms for b in ordered], float(cost))
+        ref = ordered[(deny_idx or min_idx) - 1]
+        return Decision(bool(allowed), max(1, math.ceil(int(retry_ms) / 1000)) if not allowed else 0,
+                        ref.limit.capacity, max(0, int(remaining)), ref.scope)
+
+    async def check(self, buckets: list[Bucket], cost: int = 1) -> Decision:
+        from starlette.concurrency import run_in_threadpool
+
+        return await run_in_threadpool(self.check_sync, buckets, cost)
+
+    def delete_prefix_sync(self, prefix: str) -> None:
+        from sqlalchemy import text
+
+        with self.engine().begin() as conn:
+            conn.execute(text("DELETE FROM rate_limit_buckets WHERE key LIKE :p"), {"p": prefix.replace("%", "") + "%"})
+
+    def cleanup_sync(self, older_than_hours: int = 48) -> int:
+        from sqlalchemy import text
+
+        with self.engine().begin() as conn:
+            return conn.execute(text("DELETE FROM rate_limit_buckets WHERE updated_at < now() - make_interval(hours => :h)"),
+                                {"h": older_than_hours}).rowcount
+
+    async def close(self) -> None:
+        self._engine = None
+
+
 # ---------------------------------------------------------------------------------------------- local backend
 
 class LocalBackend:
@@ -209,12 +276,13 @@ class LocalBackend:
 
 # ---------------------------------------------------------------------------------------------- policy
 
-AUTH_PATHS = {"/api/v1/auth/login", "/api/v1/auth/register"}
+AUTH_PATHS = {"/api/v1/auth/login", "/api/v1/auth/register", "/api/v1/auth/guest"}
 EXEMPT_PATHS = {"/api/v1/health", "/api/v1/ready"}
 AI_RE = re.compile(r"^/api/v1/(assessments/\d+/(chat|research)|system/integrations/[a-z_-]+/test)$")
 PROCESSING_RE = re.compile(
-    r"^/api/v1/(assessments/\d+/(documents|reconciliation|risk-assessment|recommendation|cam|start|ratios|financials/extract)"
-    r"|documents/\d+/reprocess)$")
+    r"^/api/v1/(assessments/\d+/(documents|documents/upload-url|documents/complete|jobs/run-next|reconciliation"
+    r"|risk-assessment|recommendation|cam|start|ratios|financials/extract)"
+    r"|documents/\d+/(reprocess|ocr)|jobs/\d+/run)$")
 
 
 def _identity(request: Request) -> tuple[str | None, str | None]:
@@ -235,7 +303,7 @@ def _identity(request: Request) -> tuple[str | None, str | None]:
 class RateLimiter:
     def __init__(self) -> None:
         self.local = LocalBackend()
-        self.redis: RedisBackend | None = None
+        self.redis: RedisBackend | PostgresBackend | None = None  # the shared store (Redis or PostgreSQL)
         self._breaker_until = 0.0
         self._last_warning = 0.0
         self.limits = self._load_limits()
@@ -257,6 +325,8 @@ class RateLimiter:
         if settings.RATE_LIMIT_BACKEND == "redis" and self.redis is None:
             self.redis = RedisBackend(settings.RATE_LIMIT_REDIS_URL or settings.REDIS_URL,
                                       timeout_s=settings.RATE_LIMIT_REDIS_TIMEOUT_MS / 1000)
+        elif settings.RATE_LIMIT_BACKEND == "postgres" and self.redis is None:
+            self.redis = PostgresBackend()
 
     async def aclose(self) -> None:
         if self.redis is not None:

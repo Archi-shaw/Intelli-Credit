@@ -1,6 +1,9 @@
+# Runtime dependencies of the API — this is what Vercel installs into the Python function bundle
+# (500 MB uncompressed limit; this set is ~250 MB). Development, testing, the Celery worker, server-side OCR and
+# ML training dependencies live in requirements-dev.txt.
+
 # --- Web / API ---
 fastapi==0.115.12
-uvicorn[standard]==0.34.2
 pydantic==2.11.4
 pydantic-settings==2.9.1
 email-validator==2.2.0
@@ -17,30 +20,20 @@ pgvector==0.4.1
 PyJWT==2.10.1
 bcrypt==4.3.0
 
-# --- Background jobs ---
-celery==5.5.2
-redis==5.2.1
-
-# --- Document processing ---
+# --- Document processing (digital PDF, DOCX, XLSX, CSV; scanned pages use browser OCR on Vercel) ---
 PyMuPDF==1.25.5
 pdfplumber==0.11.6
 python-docx==1.1.2
 openpyxl==3.1.5
 pillow==11.2.1
-pytesseract==0.3.13
-rapidocr-onnxruntime==1.4.4
 
-# --- Analytics / ML ---
+# --- Analytics / ML inference ---
+# The challenger model is scored from its model.txt by a pure-Python TreeSHAP evaluator when native LightGBM is
+# unavailable (Vercel has no libgomp), so lightgbm/scipy are not runtime dependencies (see requirements-dev.txt).
 numpy==1.26.4
-scikit-learn==1.6.1
-lightgbm==4.7.0
 
 # --- Reporting ---
 reportlab==4.4.0
-matplotlib==3.10.1
 
 # --- LLM providers (optional at runtime; used only when configured) ---
 anthropic==1.17.0
-
-# --- Testing ---
-pytest==8.3.5

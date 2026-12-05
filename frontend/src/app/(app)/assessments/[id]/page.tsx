@@ -20,6 +20,8 @@ import { Callout, Card, CardBody, CardHeader, ErrorState, KV, LoadingBlock, Page
 import { WorkflowStepper } from "@/components/workflow";
 import { api } from "@/lib/api";
 import { date, inr, label, LOAN_TYPES } from "@/lib/format";
+import { useJobDriver } from "@/lib/jobs";
+import { useMe } from "@/lib/session";
 import type { Assessment } from "@/lib/types";
 
 const TABS = [
@@ -59,6 +61,9 @@ function Workspace({ id }: { id: number }) {
   const docs = useDocuments(id);
   // When background processing finishes, refresh workflow + analysis views.
   const pending = docs.data?.items.filter((d) => ["queued", "processing"].includes(d.processing_status)).length ?? 0;
+  // Serverless deployments: advance queued jobs (extraction, CAM) from this page; a no-op with a background worker.
+  const me = useMe();
+  useJobDriver(id, !!me.data && me.data.role !== "guest", [["docs", id], ["assessment", id], ["cam", id]]);
   useEffect(() => {
     if (pending === 0 && docs.data) for (const k of ["assessment", "financials", "metrics"]) qc.invalidateQueries({ queryKey: [k, id] });
   }, [pending, docs.data, qc, id]);
